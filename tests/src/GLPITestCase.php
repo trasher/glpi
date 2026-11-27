@@ -481,12 +481,23 @@ class GLPITestCase extends TestCase
      */
     protected function buildDbResult(array $rows): Result
     {
+        // Columns are defined by the first row; values of each row are ordered according to them.
+        $names = array_keys($rows[0] ?? []);
+        $values = [];
+        foreach ($rows as $index => $row) {
+            $row_names = array_keys($row);
+            sort($row_names);
+            $expected_names = $names;
+            sort($expected_names);
+            if ($row_names !== $expected_names) {
+                throw new InvalidArgumentException(sprintf('Row %d columns do not match the first row columns.', $index));
+            }
+            $values[] = array_map(static fn(string $name) => $row[$name], $names);
+        }
+
         return new Result(
-            array_map(static fn(array $row) => array_values($row), $rows),
-            array_map(
-                static fn(string $name) => ['name' => $name, 'table' => ''],
-                array_keys($rows[0] ?? [])
-            )
+            $values,
+            array_map(static fn(string $name) => ['name' => $name, 'table' => ''], $names)
         );
     }
 

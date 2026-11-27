@@ -61,10 +61,11 @@ final class PermissionDropdownControllerTest extends DbTestCase
 
         $controller = new PermissionDropdownController($this->getDbConnection());
 
-        $this->assertEqualsCanonicalizing(
-            $users_ids,
-            $this->callPrivateMethod($controller, 'getUsedIds', KnowbaseItem_User::class, 'users_id', $kb->getID())
-        );
+        // IDs must be integers, as they are checked with a strict `in_array()` by the entity dropdown.
+        $used_ids = $this->callPrivateMethod($controller, 'getUsedIds', KnowbaseItem_User::class, 'users_id', $kb->getID());
+        sort($users_ids);
+        sort($used_ids);
+        $this->assertSame($users_ids, $used_ids);
         $this->assertSame(
             [],
             $this->callPrivateMethod($controller, 'getUsedIds', KnowbaseItem_User::class, 'users_id', $kb->getID() + 1)

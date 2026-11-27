@@ -35,9 +35,13 @@
 namespace tests\units\Glpi\DBAL\Doctrine\Middleware;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Driver;
+use Doctrine\DBAL\Driver\Connection as DriverConnection;
 use Doctrine\Persistence\ConnectionRegistry;
+use Glpi\DBAL\Doctrine\Middleware\LegacyConfigurationDriver;
 use Glpi\Kernel\Kernel;
 use Glpi\Tests\GLPITestCase;
+use org\bovigo\vfs\vfsStream;
 use RuntimeException;
 
 class LegacyConfigurationMiddlewareTest extends GLPITestCase
@@ -67,11 +71,58 @@ class LegacyConfigurationMiddlewareTest extends GLPITestCase
         $this->assertSame(['dbname' => $DB->dbdefault, 'collation' => 'utf8mb4_unicode_ci'], $session);
     }
 
-    public function testReplicaConnectionRequiresLegacyConfiguration(): void
+    public function testUndefinedConfigurationClass(): void
     {
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Database configuration class "DBReplica" is not defined.');
+        // Does not depend on the presence of a `config_db_replica.php` file in the GLPI configuration directory.
+        vfsStream::setup('config-dir', null, []);
+        $driver = new LegacyConfigurationDriver(
+            $this->createStub(Driver::class),
+            vfsStream::url('config-dir/config_db_replica.php'),
+            'GlpiTestUndefinedDBReplica'
+        );
 
-        $this->getConnection('replica')->fetchOne('SELECT 1');
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Database configuration class "GlpiTestUndefinedDBReplica" is not defined.');
+
+        $driver->connect([]);
+    }
+
+    public function testConfigurationClassIsLoadedFromFile(): void
+    {
+        vfsStream::setup('config-dir', null, [
+            'config_db_replica.php' => <<<PHP
+                <?php
+                class GlpiTestLegacyConfigurationDBReplica extends DBmysql
+                {
+                    public \$dbhost = 'replica.example.org:3307';
+                    public \$dbuser = 'replica_user';
+                    public \$dbpassword = 'replica%20password';
+                    public \$dbdefault = 'glpi_replica';
+                }
+                PHP,
+        ]);
+
+        $wrapped_driver = $this->createMock(Driver::class);
+        $wrapped_driver->expects($this->once())
+            ->method('connect')
+            ->with($this->callback(function (array $params): bool {
+                $this->assertSame('replica.example.org', $params['host']);
+                $this->assertSame(3307, $params['port']);
+                $this->assertSame('replica_user', $params['user']);
+                $this->assertSame('replica password', $params['password']);
+                // `TEST_TOKEN` suffix may be added to the database name
+                $this->assertStringStartsWith('glpi_replica', $params['dbname']);
+                // Parameters defined in the container are kept
+                $this->assertSame('mysqli', $params['driver']);
+                return true;
+            }))
+            ->willReturn($this->createStub(DriverConnection::class));
+
+        $driver = new LegacyConfigurationDriver(
+            $wrapped_driver,
+            vfsStream::url('config-dir/config_db_replica.php'),
+            'GlpiTestLegacyConfigurationDBReplica'
+        );
+        $driver->connect(['driver' => 'mysqli']);
     }
 }

@@ -207,7 +207,12 @@ class ConnectionParamsFactoryTest extends GLPITestCase
     #[DataProvider('propertiesProvider')]
     public function testFromProperties(array $properties, array $expected, ?int $host_choice = null): void
     {
-        $this->assertEquals($expected, ConnectionParamsFactory::fromProperties($properties, $host_choice));
+        $params = ConnectionParamsFactory::fromProperties($properties, $host_choice);
+
+        // Compare types too (e.g. the `port` parameter must be an integer), regardless of keys order.
+        ksort($expected);
+        ksort($params);
+        $this->assertSame($expected, $params);
     }
 
     public function testFromPropertiesWithRandomHost(): void

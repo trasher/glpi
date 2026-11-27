@@ -1214,13 +1214,22 @@ SQL,
             default                   => $values,
         };
 
+        // `null` is checked strictly (a `false` return value is not accepted), objects are compared by value.
+        $assert = function (mixed $expected, mixed $actual): void {
+            if ($expected === null) {
+                $this->assertNull($actual);
+            } else {
+                $this->assertEquals($expected, $actual);
+            }
+        };
+
         $instance = new \DB();
 
         $instance->setMustUnsanitizeData(true);
-        $this->assertEquals($format($expected), $instance->{$method}($build_result()));
+        $assert($format($expected), $instance->{$method}($build_result()));
 
         $instance->setMustUnsanitizeData(false);
-        $this->assertEquals($format($row), $instance->{$method}($build_result()));
+        $assert($format($row), $instance->{$method}($build_result()));
     }
 
     public static function dataDrop()
