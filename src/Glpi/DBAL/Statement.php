@@ -36,6 +36,7 @@ namespace Glpi\DBAL;
 
 use DBmysql;
 use Doctrine\DBAL\Statement as DoctrineStatement;
+use LogicException;
 use Toolbox;
 
 /**
@@ -51,12 +52,22 @@ final class Statement
     private int $affected_rows = 0;
 
     /**
+     * Prepared statement handle, `null` once the statement has been closed.
+     */
+    private ?DoctrineStatement $handle;
+
+    /**
      * @internal Statements are created by {@link DBmysql::prepare()}.
+     *
+     * @param DBmysql $db Database instance that prepared the statement, and that executes it
      */
     public function __construct(
-        private readonly DoctrineStatement $handle,
+        private readonly DBmysql $db,
+        DoctrineStatement $handle,
         private readonly string $query
-    ) {}
+    ) {
+        $this->handle = $handle;
+    }
 
     /**
      * SQL query of the statement.
@@ -84,20 +95,23 @@ final class Statement
     }
 
     /**
-     * Release the statement.
+     * Release the statement. It cannot be executed anymore.
      */
     public function close(): void
     {
         // Doctrine DBAL statements are released once they are not referenced anymore.
+        $this->handle = null;
         $this->result = null;
     }
 
     /**
      * @internal
+     *
+     * @throws LogicException if the statement has been closed
      */
     public function getHandle(): DoctrineStatement
     {
-        return $this->handle;
+        return $this->handle ?? throw new LogicException(sprintf('Statement "%s" has been closed.', $this->query));
     }
 
     /**
@@ -127,9 +141,7 @@ final class Statement
     {
         Toolbox::deprecated(sprintf('`%s::execute()` is deprecated, use `DBmysql::executeStatement()` instead.', self::class));
 
-        /** @var DBmysql $DB */
-        global $DB;
-        $DB->executeStatement($this, $params);
+        $this->db->executeStatement($this, $params);
         return true;
     }
 
@@ -139,7 +151,7 @@ final class Statement
     public function __get(string $name): int
     {
         if ($name !== 'affected_rows') {
-            throw new \LogicException(sprintf('Undefined property %s::$%s.', self::class, $name));
+            throw new LogicException(sprintf('Undefined property %s::$%s.', self::class, $name));
         }
         Toolbox::deprecated(sprintf('`%1$s::$affected_rows` is deprecated, use `%1$s::getAffectedRows()` instead.', self::class));
         return $this->affected_rows;
