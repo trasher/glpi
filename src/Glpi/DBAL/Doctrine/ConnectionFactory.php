@@ -38,6 +38,7 @@ use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Glpi\DBAL\Doctrine\Driver\NativeMysqliDriver;
+use Glpi\DBAL\Doctrine\Middleware\MysqliErrorReportingMiddleware;
 use Glpi\DBAL\Doctrine\Middleware\SessionInitializationMiddleware;
 use mysqli;
 use SensitiveParameter;
@@ -61,7 +62,11 @@ final class ConnectionFactory
         array $params
     ): Connection {
         $configuration = new Configuration();
-        $configuration->setMiddlewares([new SessionInitializationMiddleware()]);
+        // Middlewares are applied in order, the first one being the innermost one.
+        $configuration->setMiddlewares([
+            new MysqliErrorReportingMiddleware(),
+            new SessionInitializationMiddleware(),
+        ]);
 
         return DriverManager::getConnection($params, $configuration);
     }
@@ -71,6 +76,9 @@ final class ConnectionFactory
      */
     public static function createFromNativeConnection(mysqli $native_connection): Connection
     {
-        return new Connection([], new NativeMysqliDriver($native_connection));
+        return new Connection(
+            [],
+            (new MysqliErrorReportingMiddleware())->wrap(new NativeMysqliDriver($native_connection))
+        );
     }
 }
