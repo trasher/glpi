@@ -45,15 +45,19 @@ class SessionInitializationMiddlewareTest extends GLPITestCase
 {
     public function testSessionIsInitialized(): void
     {
+        $params = ConnectionParamsFactory::fromConfigClass(DB::class);
+        // Start with a known SQL mode, that contains `ONLY_FULL_GROUP_BY` whatever the server configuration is.
+        // The init command is executed by the driver, before the middleware.
+        $params['driverOptions'][MYSQLI_INIT_COMMAND] = "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES'";
         $connection = DriverManager::getConnection(
-            ConnectionParamsFactory::fromConfigClass(DB::class),
+            $params,
             (new Configuration())->setMiddlewares([new SessionInitializationMiddleware()])
         );
 
         $session = $connection->fetchAssociative('SELECT @@collation_connection AS collation, @@sql_mode AS sql_mode');
         $this->assertIsArray($session);
         $this->assertSame('utf8mb4_unicode_ci', $session['collation']);
-        $this->assertStringNotContainsString('ONLY_FULL_GROUP_BY', $session['sql_mode']);
+        $this->assertSame('STRICT_TRANS_TABLES', $session['sql_mode']);
 
         $connection->close();
     }

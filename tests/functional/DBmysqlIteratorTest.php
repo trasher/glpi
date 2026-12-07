@@ -69,6 +69,33 @@ class DBmysqlIteratorTest extends DbTestCase
     }
 
 
+    public function testBuildWithoutDatabase(): void
+    {
+        global $DB;
+
+        $db = $DB;
+        $DB = null;
+        try {
+            $it = new \DBmysqlIterator(null);
+            $it->buildQuery(['FROM' => 'glpi_configs', 'WHERE' => ['context' => 'core'], 'LIMIT' => 5]);
+        } finally {
+            $DB = $db;
+        }
+        $this->assertSame('SELECT * FROM `glpi_configs` WHERE `context` = ? LIMIT 5', $it->getSql());
+        $this->assertSame(['core'], $it->getValues());
+    }
+
+    public function testFetchFields(): void
+    {
+        global $DB;
+
+        $iterator = $DB->request(['SELECT' => ['id', 'name AS config_name'], 'FROM' => 'glpi_configs', 'LIMIT' => 1]);
+        $this->assertEquals(
+            [(object) ['name' => 'id', 'table' => ''], (object) ['name' => 'config_name', 'table' => '']],
+            $iterator->fetchFields()
+        );
+    }
+
     public function testOnlyTable(): void
     {
         $it = $this->it->execute(['FROM' => 'foo']);
@@ -1927,7 +1954,7 @@ class DBmysqlIteratorTest extends DbTestCase
         // Connection is only used to build the query
         $db->method('getConnection')->willReturn($this->getDbConnection());
         $db->method('prepare')->willReturnCallback(
-            fn(string $query) => new Statement($this->createStub(\Doctrine\DBAL\Statement::class), $query)
+            fn(string $query) => new Statement($db, $this->createStub(\Doctrine\DBAL\Statement::class), $query)
         );
         $db->method('executeStatement')->willReturnCallback(
             static function (Statement $stmt) use ($db_data): void {

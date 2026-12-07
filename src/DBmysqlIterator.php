@@ -34,6 +34,7 @@
  */
 
 use Doctrine\DBAL\Query\QueryBuilder;
+use Glpi\DBAL\Doctrine\ConnectionFactory;
 use Glpi\DBAL\QueryAliasInterface;
 use Glpi\DBAL\QueryElementInterface;
 use Glpi\DBAL\QueryExpression;
@@ -381,13 +382,15 @@ class DBmysqlIterator implements SeekableIterator, Countable
      */
     private function createQueryBuilder(): QueryBuilder
     {
-        /** @var ?DBmysql $DB */
-        global $DB;
+        if ($this->conn !== null) {
+            return $this->conn->getConnection()->createQueryBuilder();
+        }
 
         // Iterator may be used only to build SQL queries, without connection.
-        $db = $this->conn ?? $DB ?? throw new LogicException('A database connection is required to build queries.');
+        static $disconnected_connection = null;
+        $disconnected_connection ??= ConnectionFactory::createDisconnected();
 
-        return $db->getConnection()->createQueryBuilder();
+        return $disconnected_connection->createQueryBuilder();
     }
 
     /**
@@ -1002,12 +1005,18 @@ class DBmysqlIterator implements SeekableIterator, Countable
     }
 
     /**
-     * Columns metadata of the result.
+     * Columns metadata of the result, as objects (like `mysqli_result::fetch_fields()`).
      *
-     * @return list<array{name: string, table: string}>
+     * Only the `name` and `table` properties are provided, and `table` is always empty
+     * as it is not exposed by Doctrine DBAL.
+     *
+     * @return list<object{name: string, table: string}>
      */
     public function fetchFields(): array
     {
-        return $this->res?->getColumns() ?? [];
+        return array_map(
+            static fn(array $column) => (object) $column,
+            $this->res?->getColumns() ?? []
+        );
     }
 }

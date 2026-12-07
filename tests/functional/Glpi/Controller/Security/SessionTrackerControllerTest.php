@@ -36,7 +36,9 @@ namespace tests\units\Glpi\Controller\Security;
 
 use Glpi\Controller\Security\SessionTrackerController;
 use Glpi\Exception\Http\AccessDeniedHttpException;
+use Glpi\Security\SessionTracker;
 use Glpi\Tests\DbTestCase;
+use Session;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -51,21 +53,16 @@ final class SessionTrackerControllerTest extends DbTestCase
 
     public function testRevokeOwnSession(): void
     {
-        global $DB;
-
         $this->login('normal', 'normal');
-        $login_session_uid = $DB->request([
-            'SELECT' => 'login_session_uid',
-            'FROM'   => 'glpi_users_sessions',
-            'WHERE'  => ['users_id' => $_SESSION['glpiID']],
-            'ORDER'  => ['created_at DESC'],
-        ])->current()['login_session_uid'];
+        $login_session_uid = Session::getLoginSessionUID();
+        $this->assertNotNull($login_session_uid);
+        $this->assertTrue(SessionTracker::isSessionValid($login_session_uid));
 
         $controller = new SessionTrackerController($this->getDbConnection());
         $response = $controller->revokeSession($this->getRequest($login_session_uid));
 
         $this->assertSame(Response::HTTP_NO_CONTENT, $response->getStatusCode());
-        $this->assertSame(0, countElementsInTable('glpi_users_sessions', ['login_session_uid' => $login_session_uid]));
+        $this->assertFalse(SessionTracker::isSessionValid($login_session_uid));
     }
 
     public function testRevokeUnknownSessionIsDenied(): void

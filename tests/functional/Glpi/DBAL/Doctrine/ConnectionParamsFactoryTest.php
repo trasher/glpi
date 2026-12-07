@@ -131,6 +131,25 @@ class ConnectionParamsFactoryTest extends GLPITestCase
             'host_choice' => 1,
         ];
 
+        yield 'round robin with explicit choice and configured keys' => [
+            'properties' => [
+                'dbhost'     => [1 => 'replica-b.example.org', 0 => 'replica-a.example.org'],
+                'dbuser'     => 'glpi',
+                'dbpassword' => 'secret',
+                'dbdefault'  => 'glpi',
+            ],
+            'expected' => [
+                'driver'        => 'mysqli',
+                'user'          => 'glpi',
+                'password'      => 'secret',
+                'dbname'        => 'glpi',
+                'charset'       => 'utf8',
+                'driverOptions' => $default_options,
+                'host'          => 'replica-b.example.org',
+            ],
+            'host_choice' => 1,
+        ];
+
         yield 'SSL' => [
             'properties' => [
                 'dbhost'     => 'db.example.org',
@@ -188,13 +207,18 @@ class ConnectionParamsFactoryTest extends GLPITestCase
     #[DataProvider('propertiesProvider')]
     public function testFromProperties(array $properties, array $expected, ?int $host_choice = null): void
     {
-        $this->assertEquals($expected, ConnectionParamsFactory::fromProperties($properties, $host_choice));
+        $params = ConnectionParamsFactory::fromProperties($properties, $host_choice);
+
+        // Compare types too (e.g. the `port` parameter must be an integer), regardless of keys order.
+        ksort($expected);
+        ksort($params);
+        $this->assertSame($expected, $params);
     }
 
     public function testFromPropertiesWithRandomHost(): void
     {
         $params = ConnectionParamsFactory::fromProperties([
-            'dbhost' => ['db1.example.org', 'db2.example.org'],
+            'dbhost' => [3 => 'db1.example.org', 7 => 'db2.example.org'],
         ]);
         $this->assertContains($params['host'], ['db1.example.org', 'db2.example.org']);
     }

@@ -38,6 +38,7 @@ use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Glpi\DBAL\Doctrine\Driver\NativeMysqliDriver;
+use Glpi\DBAL\Doctrine\Middleware\MysqliErrorReportingMiddleware;
 use Glpi\DBAL\Doctrine\Middleware\SessionInitializationMiddleware;
 use mysqli;
 use SensitiveParameter;
@@ -54,6 +55,12 @@ use SensitiveParameter;
 final class ConnectionFactory
 {
     /**
+     * Server version used by disconnected connections.
+     * It is the minimal MySQL version supported by GLPI, the generated SQL is therefore compatible with every supported server.
+     */
+    private const DISCONNECTED_SERVER_VERSION = '8.0.0';
+
+    /**
      * @param ConnectionParams $params
      */
     public static function create(
@@ -61,9 +68,28 @@ final class ConnectionFactory
         array $params
     ): Connection {
         $configuration = new Configuration();
-        $configuration->setMiddlewares([new SessionInitializationMiddleware()]);
+        // Middlewares are applied in order, the first one being the innermost one.
+        $configuration->setMiddlewares([
+            new MysqliErrorReportingMiddleware(),
+            new SessionInitializationMiddleware(),
+        ]);
 
         return DriverManager::getConnection($params, $configuration);
+    }
+
+    /**
+     * Create a connection that is never established, to build SQL queries without database server
+     * (e.g. with {@link \Doctrine\DBAL\Query\QueryBuilder::getSQL()}).
+     *
+     * The server version is defined, so that the database platform is known without connecting.
+     * Executing a query with this connection fails.
+     */
+    public static function createDisconnected(): Connection
+    {
+        return DriverManager::getConnection([
+            'driver'        => 'mysqli',
+            'serverVersion' => self::DISCONNECTED_SERVER_VERSION,
+        ]);
     }
 
     /**
@@ -71,6 +97,9 @@ final class ConnectionFactory
      */
     public static function createFromNativeConnection(mysqli $native_connection): Connection
     {
-        return new Connection([], new NativeMysqliDriver($native_connection));
+        return new Connection(
+            [],
+            (new MysqliErrorReportingMiddleware())->wrap(new NativeMysqliDriver($native_connection))
+        );
     }
 }
