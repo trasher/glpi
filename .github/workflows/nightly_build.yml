@@ -59,10 +59,19 @@ jobs:
           docker exec ${{ job.services.app.id }} composer install --optimize-autoloader --prefer-dist --no-interaction --no-progress --no-suggest
       - name: "Build"
         if: ${{ steps.vars.outputs.build == 'yes' }}
+        id: build
         run: |
           docker exec --interactive ${{ job.services.app.id }} tools/make_release.sh -y . ${{ steps.vars.outputs.release_name }}
-          docker cp ${{ job.services.app.id }}:/tmp/glpi-${{ steps.vars.outputs.release_name }}.tgz ${{ github.workspace }}/${{ steps.vars.outputs.release_name }}.tar.gz
-          cp ${{ github.workspace }}/${{ steps.vars.outputs.release_name }}.tar.gz ${{ github.workspace }}/${{ matrix.version-name }}.tar.gz
+          # Older branches still produce `.tgz` archives
+          if docker exec ${{ job.services.app.id }} test -f /tmp/glpi-${{ steps.vars.outputs.release_name }}.tar.xz; then
+            ARCHIVE_EXT="tar.xz"
+            docker cp ${{ job.services.app.id }}:/tmp/glpi-${{ steps.vars.outputs.release_name }}.tar.xz ${{ github.workspace }}/${{ steps.vars.outputs.release_name }}.$ARCHIVE_EXT
+          else
+            ARCHIVE_EXT="tar.gz"
+            docker cp ${{ job.services.app.id }}:/tmp/glpi-${{ steps.vars.outputs.release_name }}.tgz ${{ github.workspace }}/${{ steps.vars.outputs.release_name }}.$ARCHIVE_EXT
+          fi
+          cp ${{ github.workspace }}/${{ steps.vars.outputs.release_name }}.$ARCHIVE_EXT ${{ github.workspace }}/${{ matrix.version-name }}.$ARCHIVE_EXT
+          echo "archive_ext=$ARCHIVE_EXT" >> $GITHUB_OUTPUT
       - uses: actions/checkout@v7.0.1
         if: ${{ steps.vars.outputs.build == 'yes' }}
         with:
@@ -81,12 +90,12 @@ jobs:
           git config --local user.email "$EMAIL"
           git config --local user.name "$NAME"
           echo "Removing previous ${{ matrix.branch }} builds"
-          git filter-branch --prune-empty -f --index-filter 'git rm --cached --ignore-unmatch "glpi/${{ matrix.version-name }}.tar.gz"' HEAD
-          git filter-branch --prune-empty -f --index-filter 'git rm --cached --ignore-unmatch "glpi/${{ matrix.version-name }}-*.tar.gz"' HEAD
-          cp -vf ${{ github.workspace }}/${{ matrix.version-name }}.tar.gz glpi
-          cp -vf ${{ github.workspace }}/${{ steps.vars.outputs.release_name }}.tar.gz glpi
+          git filter-branch --prune-empty -f --index-filter 'git rm --cached --ignore-unmatch "glpi/${{ matrix.version-name }}.tar.xz" "glpi/${{ matrix.version-name }}.tar.gz"' HEAD
+          git filter-branch --prune-empty -f --index-filter 'git rm --cached --ignore-unmatch "glpi/${{ matrix.version-name }}-*.tar.xz" "glpi/${{ matrix.version-name }}-*.tar.gz"' HEAD
+          cp -vf ${{ github.workspace }}/${{ matrix.version-name }}.${{ steps.build.outputs.archive_ext }} glpi
+          cp -vf ${{ github.workspace }}/${{ steps.vars.outputs.release_name }}.${{ steps.build.outputs.archive_ext }} glpi
           # script argument should be the ordered list of builds to index
-          ../tools/github-nightly-description.sh `ls -r glpi/*-*.tar.gz` > glpi/index.md
+          ../tools/github-nightly-description.sh `ls -r glpi/*-*.tar.xz glpi/*-*.tar.gz 2>/dev/null` > glpi/index.md
           echo "Repository status:"
           git status
           ls -lt glpi

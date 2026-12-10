@@ -46,7 +46,7 @@ HEADER
 for file in $*
 do
     NAME="${file#glpi/}"
-    VERSION="${NAME%-*.tar.gz}"
+    VERSION="${NAME%-*.tar.*}"
     SIZE=$( stat -c %s "$file" )
     read DATE TIME TZ <<<$(git log -n1 --pretty=%ci -- $file)
     [ "$TZ" == "+0000" ] && TZ="UTC"

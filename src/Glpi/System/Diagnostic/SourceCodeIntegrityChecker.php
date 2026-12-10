@@ -41,6 +41,7 @@ use Glpi\Toolbox\HttpClient;
 use Glpi\Toolbox\VersionParser;
 use GLPINetwork;
 use JsonException;
+use PharData;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -260,6 +261,45 @@ class SourceCodeIntegrityChecker
     }
 
     /**
+     * Get the path of the already downloaded release archive, if any.
+     *
+     * @return string|null
+     */
+    private function getDownloadedReleasePath(): ?string
+    {
+        $version = VersionParser::getNormalizedVersion(GLPI_VERSION);
+
+        // Release archives used to be distributed as `.tgz`.
+        foreach (['tar.xz', 'tgz'] as $extension) {
+            $path = sprintf('%s/glpi-%s.%s', GLPI_TMP_DIR, $version, $extension);
+            if (file_exists($path)) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Check whether the given archive can be read through the `phar` stream wrapper.
+     * `Phar` only supports the `gzip` and `bzip2` compression formats, unless a dedicated
+     * PHP extension is installed.
+     *
+     * @param string $path
+     * @return bool
+     */
+    private function isArchiveReadable(string $path): bool
+    {
+        try {
+            new PharData($path);
+        } catch (Throwable $e) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
      * Get the diff (unified diff format) between current source code and expected source code.
      *
      * @param bool $allow_download  Whether the release download is allowed.
@@ -272,8 +312,8 @@ class SourceCodeIntegrityChecker
         // ignore OK files in case they are present
         $summary = array_filter($summary, static fn($status) => $status !== self::STATUS_OK);
         // Ensure the release is downloaded
-        $release_path = GLPI_TMP_DIR . '/glpi-' . VersionParser::getNormalizedVersion(GLPI_VERSION) . '.tgz';
-        if (!file_exists($release_path)) {
+        $release_path = $this->getDownloadedReleasePath();
+        if ($release_path === null) {
             if ($allow_download) {
                 $release_path = $this->getGLPIRelease($errors);
                 if ($release_path === null) {
@@ -284,6 +324,14 @@ class SourceCodeIntegrityChecker
                 $errors[] = 'The release is not downloaded and downloading it was not allowed.';
                 return null;
             }
+        }
+
+        if (!$this->isArchiveReadable($release_path)) {
+            $errors[] = sprintf(
+                'The `%s` archive cannot be read. Reading `.tar.xz` archives requires the `xz` PHP extension.',
+                basename($release_path)
+            );
+            return null;
         }
 
         $diff = '';

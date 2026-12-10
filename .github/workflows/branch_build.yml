@@ -38,9 +38,9 @@ jobs:
       - name: "Build"
         run: |
           docker exec --interactive ${{ job.services.app.id }} tools/make_release.sh -y . ${{ env.release_name }}
-          docker cp ${{ job.services.app.id }}:/tmp/glpi-${{ env.release_name }}.tgz ${{ github.workspace }}/${{ env.release_name }}.tar.gz
+          docker cp ${{ job.services.app.id }}:/tmp/glpi-${{ env.release_name }}.tar.xz ${{ github.workspace }}/${{ env.release_name }}.tar.xz
       - name: "Store archive"
         uses: actions/upload-artifact@v7.0.2
         with:
-            name: ${{ env.release_name }}.tar.gz
-            path: ${{ github.workspace }}/${{ env.release_name }}.tar.gz
+            name: ${{ env.release_name }}.tar.xz
+            path: ${{ github.workspace }}/${{ env.release_name }}.tar.xz

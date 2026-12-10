@@ -69,7 +69,7 @@ fi
 SOURCE_DIR=$(readlink -f $1)
 RELEASE=$2
 WORKING_DIR=/tmp/glpi-$RELEASE
-TARBALL_PATH=/tmp/glpi-$RELEASE.tgz
+TARBALL_PATH=/tmp/glpi-$RELEASE.tar.xz
 
 if [ ! -e $SOURCE_DIR ] || [ ! -e $SOURCE_DIR/.git ]
 then
@@ -112,7 +112,7 @@ echo "Building application..."
 $WORKING_DIR/glpi/tools/build_glpi.sh
 
 echo "Creating tarball..."
-tar -c -z -f $TARBALL_PATH -C $WORKING_DIR glpi
+XZ_OPT="-9 -T0" tar -c -J -f $TARBALL_PATH -C $WORKING_DIR glpi
 
 echo "Deleting temp directory..."
 rm -rf $WORKING_DIR

@@ -242,6 +242,38 @@ EOL,
         }
     }
 
+    public function testGetDiffOnUnreadableArchive()
+    {
+        $this->setupVFS();
+
+        $version = VersionParser::getNormalizedVersion(GLPI_VERSION, false);
+        $version_full = VersionParser::getNormalizedVersion(GLPI_VERSION);
+
+        $checker = new SourceCodeIntegrityChecker(vfsStream::url('check_root_dir'));
+
+        file_put_contents(vfsStream::url('check_root_dir/version/' . $version), json_encode($checker->generateManifest('CRC32c'), JSON_THROW_ON_ERROR));
+
+        // `.tar.xz` archives cannot be read by `PharData` unless the `xz` PHP extension is installed.
+        $archive_path = GLPI_TMP_DIR . '/glpi-' . $version_full . '.tar.xz';
+        file_put_contents($archive_path, 'not a readable archive');
+
+        file_put_contents(vfsStream::url('check_root_dir/src/test3.php'), 'added');
+
+        $errors = [];
+        $this->assertNull($checker->getDiff(false, $errors));
+        $this->assertEquals(
+            [
+                sprintf(
+                    'The `glpi-%s.tar.xz` archive cannot be read. Reading `.tar.xz` archives requires the `xz` PHP extension.',
+                    $version_full
+                ),
+            ],
+            $errors
+        );
+
+        unlink($archive_path);
+    }
+
     public function testGetSummaryExceptionOnInvalidManifestFile()
     {
         $version = VersionParser::getNormalizedVersion(GLPI_VERSION, false);
