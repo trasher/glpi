@@ -37,6 +37,7 @@ use DirectoryTree\ImapEngine\MailboxInterface;
 use Glpi\Api\Deprecated\DeprecatedInterface;
 use Glpi\Console\Application;
 use Glpi\DBAL\QueryParam;
+use Glpi\DBAL\Result;
 use Glpi\Error\ErrorUtils;
 use Glpi\Event;
 use Glpi\Exception\Database\StatementException;
@@ -1953,11 +1954,11 @@ class Toolbox
             // Enable NO_AUTO_VALUE_ON_ZERO for glpi_entities insertion (needed for id=0 root entity)
             $original_sql_mode = null;
             if ($table === 'glpi_entities') {
-                /** @var mysqli_result $request */
+                /** @var Result $request */
                 $request = $database->doQuery(
                     sprintf('SELECT @@sql_mode as %s', $database->quoteName('sql_mode'))
                 );
-                $original_sql_mode = $request->fetch_assoc()['sql_mode'] ?? '';
+                $original_sql_mode = $request->fetchAssoc()['sql_mode'] ?? '';
                 $new_sql_mode = $original_sql_mode !== ''
                     ? $original_sql_mode . ',NO_AUTO_VALUE_ON_ZERO'
                     : 'NO_AUTO_VALUE_ON_ZERO';
@@ -1981,7 +1982,7 @@ class Toolbox
                     try {
                         $database->executeStatement($stmt, $row);
                     } catch (StatementException $e) {
-                        $msg = $stmt->error;
+                        $msg = $e->getMessage();
                         $msg .= "\nError execution statement in table $table\n";
                         $msg .= json_encode($row);
                         throw new RuntimeException($msg, 0, $e);
@@ -3274,5 +3275,23 @@ class Toolbox
                 )],
             );
         }
+    }
+
+    /**
+     * Remove the diacritical marks of Latin letters (e.g. "école" => "ecole").
+     *
+     * Marks that distinguish letters of other scripts are kept (e.g. "й" is not "и").
+     * Casing is left untouched, apply the desired case policy before calling this method.
+     */
+    public static function removeLatinDiacritics(string $value): string
+    {
+        $decomposed = Normalizer::normalize($value, Normalizer::FORM_D);
+        if ($decomposed === false) {
+            return $value;
+        }
+        $stripped = preg_replace('/(\p{Latin})\p{Mn}+/u', '$1', $decomposed) ?? $decomposed;
+        $composed = Normalizer::normalize($stripped, Normalizer::FORM_C);
+
+        return $composed === false ? $stripped : $composed;
     }
 }

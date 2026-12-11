@@ -105,7 +105,7 @@ class KnowbaseItemTest extends DbTestCase
             'is_recursive'     => 0,
         ]);
 
-        $controller = new PermissionDropdownController();
+        $controller = new PermissionDropdownController($this->getDbConnection());
         foreach ([0, $child->getID()] as $active_entity) {
             $this->setEntity($active_entity, true);
             $html = $controller($request)->getContent();
@@ -251,7 +251,7 @@ class KnowbaseItemTest extends DbTestCase
                 'FROM'   => $relation,
                 'WHERE'  => ['knowbaseitems_id' => $kb->getID()],
             ]);
-            $this->assertSame(0, count($iterator));
+            $this->assertCount(0, $iterator);
         }
     }
 
@@ -1707,9 +1707,9 @@ HTML,
         $children = $this->callPrivateMethod($root, 'getChildArticlesInfo');
 
         $ids = array_column($children, 'id');
-        $this->assertSame(
+        $this->assertCount(
             1,
-            count(array_filter($ids, static fn(int $id): bool => $id === $leaf->getID())),
+            array_filter($ids, static fn(int $id): bool => $id === $leaf->getID()),
             'the diamond article must appear exactly once',
         );
     }
