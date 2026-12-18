@@ -43,6 +43,7 @@ use Document_Item;
 use Entity;
 use FieldUnicity;
 use Glpi\Event;
+use Glpi\Exception\Crud\AddException;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\Http\NotFoundHttpException;
 use Glpi\Exception\RedirectException;
@@ -1389,6 +1390,19 @@ class CommonDBTMTest extends DbTestCase
         ]));
 
         $this->hasSessionMessages(ERROR, [$err_msg]);
+    }
+
+    public function testCrudExceptionMessageIsNotTheUserMessage(): void
+    {
+        $exception = new AddException('Cannot add item to database');
+
+        // The exception message is meant for the logs, not for the end user
+        $this->assertSame('Cannot add item to database', $exception->getMessage());
+        $this->assertSame('An error occurred while processing your request.', $exception->getUserMessage());
+
+        $exception = new AddException('Cannot add item to database', 'The computer could not be created.');
+        $this->assertSame('Cannot add item to database', $exception->getMessage());
+        $this->assertSame('The computer could not be created.', $exception->getUserMessage());
     }
 
     public function testCheckUnicityIgnoresLockedFields()
