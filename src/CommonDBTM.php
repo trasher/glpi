@@ -1296,6 +1296,21 @@ class CommonDBTM extends CommonGLPI
     }
 
     // Common functions
+
+    /**
+     * Check whether `$this->input` has been cleared during the ongoing CRUD operation.
+     *
+     * `prepareInputForAdd()`, `prepareInputForUpdate()` and the `pre_*` plugin hooks all cancel
+     * the operation by setting `$this->input` to `false` or to an empty array.
+     *
+     * @phpstan-impure
+     * @phpstan-assert-if-false array<string,mixed> $this->input
+     */
+    private function isInputCleared(): bool
+    {
+        return !$this->input || !is_array($this->input);
+    }
+
     /**
      * Add an item in the database with all it's items.
      *
@@ -1305,7 +1320,9 @@ class CommonDBTM extends CommonGLPI
      *   - disable_infocom_creation: do not automatically create infocom (default is false)
      * @param bool $history do history log ? (true by default)
      *
-     * @return false|int the new ID of the added item (or false if fail)
+     * @return false|int the new ID of the added item, or false if the addition has been refused
+     *                   for a business reason (invalid input, unicity constraint, cancellation
+     *                   by a plugin hook), or if the database is a read-only replica.
      **/
     public function add(array $input, $options = [], $history = true)
     {
@@ -1329,9 +1346,11 @@ class CommonDBTM extends CommonGLPI
                 $id_to_clone = $input['id'];
             }
             if (isset($id_to_clone) && $this->getFromDB($id_to_clone)) {
-                if ($clone_id = $this->clone($input, $history)) {
-                    $this->getFromDB($clone_id); // Load created items fields
+                $clone_id = $this->clone($input, $history);
+                if ($clone_id === false) {
+                    return false;
                 }
+                $this->getFromDB($clone_id); // Load created items fields
                 return $clone_id;
             }
         }
@@ -1358,119 +1377,126 @@ class CommonDBTM extends CommonGLPI
         // Call the plugin hook - $this->input can be altered
         // This hook get the data from the form, not yet altered
         Plugin::doHook(Hooks::PRE_ITEM_ADD, $this);
-
-        if ($this->input && is_array($this->input)) {
-            $this->input = $this->prepareInputForAdd($this->input);
+        if ($this->isInputCleared()) {
+            return false;
         }
 
-        if ($this->input && is_array($this->input)) {
-            // Call the plugin hook - $this->input can be altered
-            // This hook get the data altered by the object method
-            Plugin::doHook(Hooks::POST_PREPAREADD, $this);
+        $this->input = $this->prepareInputForAdd($this->input);
+        if ($this->isInputCleared()) {
+            return false;
         }
 
-        if ($this->input && is_array($this->input)) {
-            // Check values to inject
-            $this->filterValues(!isCommandLine());
+        // Call the plugin hook - $this->input can be altered
+        // This hook get the data altered by the object method
+        Plugin::doHook(Hooks::POST_PREPAREADD, $this);
+        if ($this->isInputCleared()) {
+            return false;
         }
+
+        // Check values to inject
+        $this->filterValues(!isCommandLine());
 
         // Process business rules for assets
         $this->assetBusinessRules(RuleAsset::ONADD);
+        if ($this->isInputCleared()) {
+            return false;
+        }
 
-        if ($this->input && is_array($this->input)) {
-            $this->fields = [];
-            $table_fields = $DB->listFields(static::getTable());
+        $this->fields = [];
+        $table_fields = $DB->listFields(static::getTable());
 
-            $this->pre_addInDB();
+        $this->pre_addInDB();
 
-            foreach (array_keys($this->input) as $key) {
-                if (
-                    ($key[0] !== '_')
-                    && isset($table_fields[$key])
-                ) {
-                    $this->fields[$key] = $this->input[$key];
-                }
-            }
-
-            // Auto set date_creation if exist
-            if (isset($table_fields['date_creation']) && !isset($this->input['date_creation'])) {
-                $this->fields['date_creation'] = Session::getCurrentTime();
-            }
-
-            // Auto set date_mod if exist
-            if (isset($table_fields['date_mod']) && !isset($this->input['date_mod'])) {
-                $this->fields['date_mod'] = Session::getCurrentTime();
-            }
-
-            if ($this->checkUnicity(true, $options)) {
-                if ($this->addToDB() !== false) {
-                    if ($this->dohistory && $history) {
-                        $changes = [
-                            0,
-                            '',
-                            '',
-                        ];
-                        Log::history(
-                            $this->fields["id"],
-                            static::class,
-                            $changes,
-                            0,
-                            Log::HISTORY_CREATE_ITEM
-                        );
-                    }
-
-                    $this->post_addItem();
-
-                    if (in_array(static::class, $CFG_GLPI['unread_types'], true)) {
-                        UnreadItem::createForItem($this);
-                    }
-
-                    if ($this instanceof CacheableListInterface) {
-                        $this->invalidateListCache();
-                    }
-                    $this->addMessageOnAddAction();
-
-                    // Auto create infocoms
-                    if (
-                        ($options['disable_infocom_creation'] ?? false) !== true
-                        && isset($CFG_GLPI["auto_create_infocoms"]) && $CFG_GLPI["auto_create_infocoms"]
-                        && (!isset($input['clone']) || !$input['clone'])
-                        && Infocom::canApplyOn($this)
-                    ) {
-                        $ic = new Infocom();
-                        if (!$ic->getFromDBforDevice(static::class, $this->fields['id'])) {
-                            $ic->add([
-                                'itemtype' => static::class,
-                                'items_id' => $this->fields['id'],
-                            ]);
-                        }
-                    }
-
-                    // If itemtype is in infocomtype and if states_id field is filled
-                    // and item is not a template
-                    if (
-                        Infocom::canApplyOn($this)
-                        && isset($this->input['states_id'])
-                        && (!isset($this->input['is_template'])
-                            || !$this->input['is_template'])
-                        && !($this->input['clone'] ?? false)
-                    ) {
-                        //Check if we have to automatically fill dates
-                        Infocom::manageDateOnStatusChange($this);
-                    }
-                    Plugin::doHook(Hooks::ITEM_ADD, $this);
-                    Webhook::raise('new', $this);
-
-                    // As add have succeeded, clean the old input value
-                    if (isset($this->input['_add'])) {
-                        $this->clearSavedInput();
-                    }
-                    return $this->getID();
-                }
+        foreach (array_keys($this->input) as $key) {
+            if (
+                ($key[0] !== '_')
+                && isset($table_fields[$key])
+            ) {
+                $this->fields[$key] = $this->input[$key];
             }
         }
 
-        return false;
+        // Auto set date_creation if exist
+        if (isset($table_fields['date_creation']) && !isset($this->input['date_creation'])) {
+            $this->fields['date_creation'] = Session::getCurrentTime();
+        }
+
+        // Auto set date_mod if exist
+        if (isset($table_fields['date_mod']) && !isset($this->input['date_mod'])) {
+            $this->fields['date_mod'] = Session::getCurrentTime();
+        }
+
+        if (!$this->checkUnicity(true, $options)) {
+            return false;
+        }
+
+        if ($this->addToDB() === false) {
+            return false;
+        }
+
+        if ($this->dohistory && $history) {
+            $changes = [
+                0,
+                '',
+                '',
+            ];
+            Log::history(
+                $this->fields["id"],
+                static::class,
+                $changes,
+                0,
+                Log::HISTORY_CREATE_ITEM
+            );
+        }
+
+        $this->post_addItem();
+
+        if (in_array(static::class, $CFG_GLPI['unread_types'], true)) {
+            UnreadItem::createForItem($this);
+        }
+
+        if ($this instanceof CacheableListInterface) {
+            $this->invalidateListCache();
+        }
+        $this->addMessageOnAddAction();
+
+        // Auto create infocoms
+        if (
+            ($options['disable_infocom_creation'] ?? false) !== true
+            && isset($CFG_GLPI["auto_create_infocoms"]) && $CFG_GLPI["auto_create_infocoms"]
+            && (!isset($input['clone']) || !$input['clone'])
+            && Infocom::canApplyOn($this)
+        ) {
+            $ic = new Infocom();
+            if (!$ic->getFromDBforDevice(static::class, $this->fields['id'])) {
+                $ic->add([
+                    'itemtype' => static::class,
+                    'items_id' => $this->fields['id'],
+                ]);
+            }
+        }
+
+        // If itemtype is in infocomtype and if states_id field is filled
+        // and item is not a template
+        if (
+            Infocom::canApplyOn($this)
+            && isset($this->input['states_id'])
+            && (!isset($this->input['is_template'])
+                || !$this->input['is_template'])
+            && !($this->input['clone'] ?? false)
+        ) {
+            //Check if we have to automatically fill dates
+            Infocom::manageDateOnStatusChange($this);
+        }
+        Plugin::doHook(Hooks::ITEM_ADD, $this);
+        Webhook::raise('new', $this);
+
+        // As add have succeeded, clean the old input value
+        if (isset($this->input['_add'])) {
+            $this->clearSavedInput();
+        }
+
+        return $this->getID();
     }
 
     /**
@@ -1663,7 +1689,9 @@ class CommonDBTM extends CommonGLPI
      * @param bool                $history do history log ? (default true)
      * @param array<string,mixed> $options with the insert options
      *
-     * @return bool
+     * @return bool true on success, false if the update has been refused for a business reason
+     *              (invalid input, unicity constraint, cancellation by a plugin hook), or if the
+     *              item to update cannot be found, or if the database is a read-only replica.
      **/
     public function update(array $input, $history = true, $options = [])
     {
@@ -1702,165 +1730,165 @@ class CommonDBTM extends CommonGLPI
 
         // Plugin hook - $this->input can be altered
         Plugin::doHook(Hooks::PRE_ITEM_UPDATE, $this);
-        if ($this->input && is_array($this->input)) {
-            $this->input = $this->prepareInputForUpdate($this->input);
+        if ($this->isInputCleared()) {
+            return false;
         }
 
-        if ($this->input && is_array($this->input)) {
-            // Call the plugin hook - $this->input can be altered
-            // This hook get the data altered by the object method
-            Plugin::doHook(Hooks::POST_PREPAREUPDATE, $this);
+        $this->input = $this->prepareInputForUpdate($this->input);
+        if ($this->isInputCleared()) {
+            return false;
         }
 
-        if ($this->input && is_array($this->input)) {
-            $this->filterValues(!isCommandLine());
+        // Call the plugin hook - $this->input can be altered
+        // This hook get the data altered by the object method
+        Plugin::doHook(Hooks::POST_PREPAREUPDATE, $this);
+        if ($this->isInputCleared()) {
+            return false;
         }
+
+        $this->filterValues(!isCommandLine());
 
         //Process business rules for assets
         $this->assetBusinessRules(RuleAsset::ONUPDATE);
+        if ($this->isInputCleared()) {
+            return false;
+        }
 
         // Valid input for update
-        if ($this->checkUnicity(false, $options)) {
-            if ($this->input && is_array($this->input)) {
-                // Fill the update-array with changes
-                $x               = 0;
-                $this->updates   = [];
-                $this->oldvalues = [];
+        if (!$this->checkUnicity(false, $options)) {
+            return false;
+        }
 
-                foreach (array_keys($this->input) as $key) {
-                    if ($DB->fieldExists(static::getTable(), $key)) {
-                        // Prevent history for date statement (for date for example)
-                        if (
-                            is_null($this->fields[$key])
-                            && ($this->input[$key] == 'NULL')
-                        ) {
-                            $this->fields[$key] = 'NULL';
-                        }
-                        // Compare item
-                        $ischanged = true;
-                        $searchopt = $this->getSearchOptionByField('field', $key, static::getTable());
+        // Fill the update-array with changes
+        $x               = 0;
+        $this->updates   = [];
+        $this->oldvalues = [];
 
-                        if (isset($searchopt['datatype'])) {
-                            switch ($searchopt['datatype']) {
-                                case 'string':
-                                case 'text':
-                                    $ischanged = (strcmp(
-                                        (string) $this->fields[$key],
-                                        (string) $this->input[$key]
-                                    ) != 0);
-                                    break;
+        foreach (array_keys($this->input) as $key) {
+            if ($DB->fieldExists(static::getTable(), $key)) {
+                // Prevent history for date statement (for date for example)
+                if (
+                    is_null($this->fields[$key])
+                    && ($this->input[$key] == 'NULL')
+                ) {
+                    $this->fields[$key] = 'NULL';
+                }
+                // Compare item
+                $ischanged = true;
+                $searchopt = $this->getSearchOptionByField('field', $key, static::getTable());
 
-                                case 'itemlink':
-                                    if ($key == 'name') {
-                                        $ischanged = (strcmp(
-                                            (string) $this->fields[$key],
-                                            (string) $this->input[$key]
-                                        ) != 0);
-                                        break;
-                                    }
-                                    // else default
+                if (isset($searchopt['datatype'])) {
+                    switch ($searchopt['datatype']) {
+                        case 'string':
+                        case 'text':
+                            $ischanged = (strcmp(
+                                (string) $this->fields[$key],
+                                (string) $this->input[$key]
+                            ) != 0);
+                            break;
 
-                                    // no break
-                                default:
-                                    $ischanged = ($this->fields[$key] != $this->input[$key]);
-                                    break;
+                        case 'itemlink':
+                            if ($key == 'name') {
+                                $ischanged = (strcmp(
+                                    (string) $this->fields[$key],
+                                    (string) $this->input[$key]
+                                ) != 0);
+                                break;
                             }
-                        } else {
-                            // No searchoption case
+                            // else default
+
+                            // no break
+                        default:
                             $ischanged = ($this->fields[$key] != $this->input[$key]);
+                            break;
+                    }
+                } else {
+                    // No searchoption case
+                    $ischanged = ($this->fields[$key] != $this->input[$key]);
+                }
+                if ($ischanged) {
+                    if ($key != "id") {
+                        // Store old values
+                        if (!in_array($key, $this->history_blacklist)) {
+                            $this->oldvalues[$key] = $this->fields[$key];
                         }
-                        if ($ischanged) {
-                            if ($key != "id") {
-                                // Store old values
-                                if (!in_array($key, $this->history_blacklist)) {
-                                    $this->oldvalues[$key] = $this->fields[$key];
-                                }
 
-                                $this->fields[$key] = $this->input[$key];
-                                $this->updates[$x]  = $key;
-                                $x++;
-                            }
-                        }
+                        $this->fields[$key] = $this->input[$key];
+                        $this->updates[$x]  = $key;
+                        $x++;
                     }
                 }
-                if (count($this->updates)) {
-                    if (array_key_exists('date_mod', $this->fields)) {
-                        // is a non blacklist field exists
-                        if (count(array_diff($this->updates, $this->history_blacklist)) > 0) {
-                            $this->fields['date_mod'] = Session::getCurrentTime();
-                            $this->updates[$x++]      = 'date_mod';
-                        }
-                    }
-                    $this->pre_updateInDB();
+            }
+        }
+        if (count($this->updates)) {
+            if (array_key_exists('date_mod', $this->fields)) {
+                // is a non blacklist field exists
+                if (count(array_diff($this->updates, $this->history_blacklist)) > 0) {
+                    $this->fields['date_mod'] = Session::getCurrentTime();
+                    $this->updates[$x++]      = 'date_mod';
+                }
+            }
+            $this->pre_updateInDB();
 
-                    $this->cleanLockeds();
-                    if (count($this->updates)) {
-                        $updated = false;
-                        if (
-                            $updated = $this->updateInDB(
-                                $this->updates,
-                                ($this->dohistory && $history ? $this->oldvalues
-                                : [])
-                            )
-                        ) {
-                            $this->manageLocks();
-                            $this->addMessageOnUpdateAction();
-                            Plugin::doHook(Hooks::ITEM_UPDATE, $this);
+            $this->cleanLockeds();
+            if (count($this->updates)) {
+                $updated = $this->updateInDB(
+                    $this->updates,
+                    ($this->dohistory && $history ? $this->oldvalues : [])
+                );
+                if (!$updated) {
+                    $this->restoreInput();
+                    return false;
+                }
 
-                            //Fill forward_entity_to array with itemtypes coming from plugins
-                            if (isset(self::$plugins_forward_entity[static::class])) {
-                                foreach (self::$plugins_forward_entity[static::class] as $itemtype) {
-                                    static::$forward_entity_to[] = $itemtype;
-                                }
-                            }
-                            // forward entity information if needed
-                            if (
-                                count(static::$forward_entity_to)
-                                && (in_array("entities_id", $this->updates)
-                                || in_array("is_recursive", $this->updates))
-                            ) {
-                                $this->forwardEntityInformations();
-                            }
+                $this->manageLocks();
+                $this->addMessageOnUpdateAction();
+                Plugin::doHook(Hooks::ITEM_UPDATE, $this);
 
-                            // If itemtype is in infocomtype and if states_id field is filled
-                            // and item not a template
-                            if (
-                                Infocom::canApplyOn($this)
-                                && in_array('states_id', $this->updates)
-                                && !$this->isTemplate()
-                            ) {
-                                //Check if we have to automatically fill dates
-                                Infocom::manageDateOnStatusChange($this, false);
-                            }
-                        }
-
-                        if (!$updated) {
-                            $this->restoreInput();
-                            return $updated;
-                        }
+                //Fill forward_entity_to array with itemtypes coming from plugins
+                if (isset(self::$plugins_forward_entity[static::class])) {
+                    foreach (self::$plugins_forward_entity[static::class] as $itemtype) {
+                        static::$forward_entity_to[] = $itemtype;
                     }
                 }
-
-                // As update have succeed, clean the old input value
-                if (isset($this->input['_update'])) {
-                    $this->clearSavedInput();
+                // forward entity information if needed
+                if (
+                    count(static::$forward_entity_to)
+                    && (in_array("entities_id", $this->updates)
+                    || in_array("is_recursive", $this->updates))
+                ) {
+                    $this->forwardEntityInformations();
                 }
 
-                $this->post_updateItem($history);
-
-                if ($this instanceof CommonITILValidation && in_array('status', $this->updates, true)) {
-                    UnreadItem::createForItem($this);
+                // If itemtype is in infocomtype and if states_id field is filled
+                // and item not a template
+                if (
+                    Infocom::canApplyOn($this)
+                    && in_array('states_id', $this->updates)
+                    && !$this->isTemplate()
+                ) {
+                    //Check if we have to automatically fill dates
+                    Infocom::manageDateOnStatusChange($this, false);
                 }
-                if ($this instanceof CacheableListInterface) {
-                    $this->invalidateListCache();
-                }
-                Webhook::raise('update', $this);
-
-                return true;
             }
         }
 
-        return false;
+        // As update have succeed, clean the old input value
+        if (isset($this->input['_update'])) {
+            $this->clearSavedInput();
+        }
+
+        $this->post_updateItem($history);
+
+        if ($this instanceof CommonITILValidation && in_array('status', $this->updates, true)) {
+            UnreadItem::createForItem($this);
+        }
+        if ($this instanceof CacheableListInterface) {
+            $this->invalidateListCache();
+        }
+        Webhook::raise('update', $this);
+
+        return true;
     }
 
 
@@ -2151,7 +2179,9 @@ class CommonDBTM extends CommonGLPI
      * @param bool                $force   force deletion (default false)
      * @param bool                $history do history log ? (default true)
      *
-     * @return bool
+     * @return bool true on success, false if the deletion has been refused for a business reason
+     *              (`pre_deleteItem()`, cancellation by a plugin hook), or if the item to delete
+     *              cannot be found, or if the database is a read-only replica.
      */
     public function delete(array $input, $force = false, $history = true)
     {
@@ -2215,53 +2245,56 @@ class CommonDBTM extends CommonGLPI
             return false;
         }
 
-        if ($this->pre_deleteItem()) {
-            if ($this->deleteFromDB($force)) {
-                Webhook::raise('delete', $this);
-                if ($force) {
-                    $this->addMessageOnPurgeAction();
-                    $this->post_purgeItem();
-                    if ($this instanceof CacheableListInterface) {
-                        $this->invalidateListCache();
-                    }
-                    Plugin::doHook(Hooks::ITEM_PURGE, $this);
-                    Impact::clean($this);
-                } else {
-                    $this->addMessageOnDeleteAction();
+        if (!$this->pre_deleteItem()) {
+            return false;
+        }
 
-                    if ($this->dohistory && $history) {
-                        $changes = [
-                            0,
-                            '',
-                            '',
-                        ];
-                        $logaction  = Log::HISTORY_DELETE_ITEM;
-                        if (
-                            $this->useDeletedToLockIfDynamic()
-                            && $this->isDynamic()
-                        ) {
-                            $logaction = Log::HISTORY_LOCK_ITEM;
-                        }
+        if (!$this->deleteFromDB($force)) {
+            return false;
+        }
 
-                        Log::history(
-                            $this->fields["id"],
-                            static::class,
-                            $changes,
-                            0,
-                            $logaction
-                        );
-                    }
-                    $this->post_deleteItem();
-                    if ($this instanceof CacheableListInterface) {
-                        $this->invalidateListCache();
-                    }
-                    Plugin::doHook(Hooks::ITEM_DELETE, $this);
+        Webhook::raise('delete', $this);
+        if ($force) {
+            $this->addMessageOnPurgeAction();
+            $this->post_purgeItem();
+            if ($this instanceof CacheableListInterface) {
+                $this->invalidateListCache();
+            }
+            Plugin::doHook(Hooks::ITEM_PURGE, $this);
+            Impact::clean($this);
+        } else {
+            $this->addMessageOnDeleteAction();
+
+            if ($this->dohistory && $history) {
+                $changes = [
+                    0,
+                    '',
+                    '',
+                ];
+                $logaction  = Log::HISTORY_DELETE_ITEM;
+                if (
+                    $this->useDeletedToLockIfDynamic()
+                    && $this->isDynamic()
+                ) {
+                    $logaction = Log::HISTORY_LOCK_ITEM;
                 }
 
-                return true;
+                Log::history(
+                    $this->fields["id"],
+                    static::class,
+                    $changes,
+                    0,
+                    $logaction
+                );
             }
+            $this->post_deleteItem();
+            if ($this instanceof CacheableListInterface) {
+                $this->invalidateListCache();
+            }
+            Plugin::doHook(Hooks::ITEM_DELETE, $this);
         }
-        return false;
+
+        return true;
     }
 
 
@@ -2365,11 +2398,12 @@ class CommonDBTM extends CommonGLPI
      * @param array<string,mixed> $input   the _POST vars returned by the item form when press restore
      * @param bool                $history do history log ? (default true)
      *
-     * @return bool
+     * @return bool true on success, false if the restoration has been cancelled by a plugin
+     *              hook, or if the item to restore cannot be found or cannot be put in the
+     *              trashbin.
      */
     public function restore(array $input, $history = true)
     {
-
         if (!$this->getFromDB($input[static::getIndexName()])) {
             return false;
         }
@@ -2390,34 +2424,36 @@ class CommonDBTM extends CommonGLPI
             return false;
         }
 
-        if ($this->restoreInDB()) {
-            $this->addMessageOnRestoreAction();
-
-            if ($this->dohistory && $history) {
-                $changes = [
-                    0,
-                    '',
-                    '',
-                ];
-                $logaction  = Log::HISTORY_RESTORE_ITEM;
-                if (
-                    $this->useDeletedToLockIfDynamic()
-                    && $this->isDynamic()
-                ) {
-                    $logaction = Log::HISTORY_UNLOCK_ITEM;
-                }
-                Log::history($this->input["id"], static::class, $changes, 0, $logaction);
-            }
-
-            $this->post_restoreItem();
-            if ($this instanceof CacheableListInterface) {
-                $this->invalidateListCache();
-            }
-            Plugin::doHook(Hooks::ITEM_RESTORE, $this);
-            return true;
+        if (!$this->restoreInDB()) {
+            // The item cannot be put in the trashbin, so it cannot be restored from it
+            return false;
         }
 
-        return false;
+        $this->addMessageOnRestoreAction();
+
+        if ($this->dohistory && $history) {
+            $changes = [
+                0,
+                '',
+                '',
+            ];
+            $logaction  = Log::HISTORY_RESTORE_ITEM;
+            if (
+                $this->useDeletedToLockIfDynamic()
+                && $this->isDynamic()
+            ) {
+                $logaction = Log::HISTORY_UNLOCK_ITEM;
+            }
+            Log::history($this->input["id"], static::class, $changes, 0, $logaction);
+        }
+
+        $this->post_restoreItem();
+        if ($this instanceof CacheableListInterface) {
+            $this->invalidateListCache();
+        }
+        Plugin::doHook(Hooks::ITEM_RESTORE, $this);
+
+        return true;
     }
 
 
