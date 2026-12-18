@@ -42,6 +42,7 @@ use Glpi\Debug\Profiler;
 use Glpi\Event;
 use Glpi\Exception\Crud\AddException;
 use Glpi\Exception\Crud\CloneException;
+use Glpi\Exception\Crud\CrudException;
 use Glpi\Exception\Crud\DeleteException;
 use Glpi\Exception\Crud\PurgeException;
 use Glpi\Exception\Crud\RestoreException;
@@ -126,6 +127,13 @@ class CommonDBTM extends CommonGLPI
      * @var array<string,string>
      */
     private array $unicity_errors = [];
+
+    /**
+     * Whether the next CRUD operation must throw a `ValidationException` instead of returning
+     * `false` when it is refused for a business reason. Set by the `*OrFail()` methods, and
+     * consumed as soon as the operation starts, so nested operations are not affected.
+     */
+    private bool $throw_on_refusal = false;
 
 
     /**
@@ -1362,10 +1370,35 @@ class CommonDBTM extends CommonGLPI
 
     /**
      * Record a business refusal of the ongoing CRUD operation.
+     *
+     * @throws ValidationException if the operation has been called through a `*OrFail()` method
      */
-    private function refuse(ValidationException $refusal): false
+    private function refuse(ValidationException $refusal, bool $throw_on_refusal): false
     {
         $this->validation_errors = $refusal->getFieldErrors();
+
+        if ($throw_on_refusal) {
+            throw $refusal;
+        }
+
+        return false;
+    }
+
+    /**
+     * Refuse a write operation because the database is a read-only replica.
+     *
+     * The write operations are silently refused on a replica, as GLPI keeps being browsable in
+     * read-only mode when the main database is unreachable. Only the `*OrFail()` methods throw.
+     *
+     * @throws CrudException if the operation has been called through a `*OrFail()` method
+     */
+    private function refuseOnReplica(CrudException $exception, bool $throw_on_refusal): false
+    {
+        $this->validation_errors = [];
+
+        if ($throw_on_refusal) {
+            throw $exception;
+        }
 
         return false;
     }
@@ -1381,6 +1414,142 @@ class CommonDBTM extends CommonGLPI
             \sprintf('The %s #%s cannot be found.', static::class, $input[static::getIndexName()] ?? ''),
             __('Item not found')
         );
+    }
+
+    /**
+     * Get the value of the `throw_on_refusal` flag for the operation that starts, and reset it so
+     * that the nested operations are not affected.
+     */
+    private function consumeThrowOnRefusal(): bool
+    {
+        $throw_on_refusal = $this->throw_on_refusal;
+        $this->throw_on_refusal = false;
+
+        return $throw_on_refusal;
+    }
+
+    /**
+     * Same as `add()`, but a business refusal throws a `ValidationException` instead of
+     * returning `false`.
+     *
+     * @param array<string,mixed> $input
+     * @param array<string,mixed> $options
+     *
+     * @return int the new ID of the added item
+     *
+     * @throws ValidationException if the addition has been refused for a business reason
+     * @throws AddException        if the item cannot be added for a technical reason (read-only
+     *                             replica, failed database query)
+     * @throws CloneException      if the item is a clone that cannot be created
+     */
+    final public function addOrFail(array $input, array $options = [], bool $history = true): int
+    {
+        $this->throw_on_refusal = true;
+        try {
+            $id = $this->add($input, $options, $history);
+        } finally {
+            $this->throw_on_refusal = false;
+        }
+
+        if ($id === false) {
+            // Refused by an override of `add()` that does not rely on the generic flow
+            throw new ValidationException(\sprintf('The creation of a %s has been refused.', static::class));
+        }
+
+        return (int) $id;
+    }
+
+    /**
+     * Same as `update()`, but a business refusal throws a `ValidationException` instead of
+     * returning `false`.
+     *
+     * @param array<string,mixed> $input
+     * @param array<string,mixed> $options
+     *
+     * @throws ValidationException if the update has been refused for a business reason, or if the
+     *                             item to update cannot be found
+     * @throws UpdateException     if the item cannot be updated for a technical reason (read-only
+     *                             replica, failed database query)
+     */
+    final public function updateOrFail(array $input, bool $history = true, array $options = []): true
+    {
+        $this->throw_on_refusal = true;
+        try {
+            $updated = $this->update($input, $history, $options);
+        } finally {
+            $this->throw_on_refusal = false;
+        }
+
+        if (!$updated) {
+            // Refused by an override of `update()` that does not rely on the generic flow
+            throw new ValidationException(
+                \sprintf('The update of the %s #%s has been refused.', static::class, $input[static::getIndexName()] ?? '')
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * Same as `delete()`, but a business refusal throws a `ValidationException` instead of
+     * returning `false`.
+     *
+     * @param array<string,mixed> $input
+     *
+     * @throws ValidationException if the deletion has been refused for a business reason, or if
+     *                             the item to delete cannot be found
+     * @throws DeleteException     if the item cannot be deleted for a technical reason (read-only
+     *                             replica, failed database query)
+     * @throws PurgeException      if the item cannot be purged for a technical reason (read-only
+     *                             replica, failed database query)
+     */
+    final public function deleteOrFail(array $input, bool $force = false, bool $history = true): true
+    {
+        $this->throw_on_refusal = true;
+        try {
+            $deleted = $this->delete($input, $force, $history);
+        } finally {
+            $this->throw_on_refusal = false;
+        }
+
+        if (!$deleted) {
+            // Refused by an override of `delete()` that does not rely on the generic flow
+            throw new ValidationException(
+                \sprintf('The deletion of the %s #%s has been refused.', static::class, $input[static::getIndexName()] ?? '')
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * Same as `restore()`, but a business refusal throws a `ValidationException` instead of
+     * returning `false`.
+     *
+     * @param array<string,mixed> $input
+     *
+     * @throws ValidationException if the restoration has been refused for a business reason, or
+     *                             if the item to restore cannot be found
+     * @throws RestoreException    if the item cannot be restored for a technical reason (read-only
+     *                             replica, failed database query)
+     */
+    final public function restoreOrFail(array $input, bool $history = true): true
+    {
+        $this->throw_on_refusal = true;
+        try {
+            $restored = $this->restore($input, $history);
+        } finally {
+            $this->throw_on_refusal = false;
+        }
+
+        if (!$restored) {
+            // Refused by an override of `restore()` that does not rely on the generic flow
+            throw new ValidationException(
+                \sprintf('The restoration of the %s #%s has been refused.', static::class, $input[static::getIndexName()] ?? '')
+            );
+        }
+
+        return true;
     }
 
     /**
@@ -1404,11 +1573,19 @@ class CommonDBTM extends CommonGLPI
     {
         global $CFG_GLPI, $DB;
 
-        $this->validation_errors = [];
+        $throw_on_refusal = $this->consumeThrowOnRefusal();
 
         if ($DB->isReplica()) {
-            return false;
+            return $this->refuseOnReplica(
+                new AddException(
+                    \sprintf('Cannot add a %s: the database is a read-only replica.', static::class),
+                    CrudException::getReadOnlyDatabaseUserMessage()
+                ),
+                $throw_on_refusal
+            );
         }
+
+        $this->validation_errors = [];
 
         // This means we are not adding a cloned object
         if (
@@ -1429,7 +1606,8 @@ class CommonDBTM extends CommonGLPI
                     return $this->refuse(
                         new ValidationException(
                             \sprintf('The creation of the clone of the %s #%s has been refused.', static::class, $id_to_clone)
-                        )
+                        ),
+                        $throw_on_refusal
                     );
                 }
                 $this->getFromDB($clone_id); // Load created items fields
@@ -1460,19 +1638,19 @@ class CommonDBTM extends CommonGLPI
         // This hook get the data from the form, not yet altered
         Plugin::doHook(Hooks::PRE_ITEM_ADD, $this);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal(Hooks::PRE_ITEM_ADD . ' hook'));
+            return $this->refuse($this->getClearedInputRefusal(Hooks::PRE_ITEM_ADD . ' hook'), $throw_on_refusal);
         }
 
         $this->input = $this->prepareInputForAdd($this->input);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal('prepareInputForAdd()'));
+            return $this->refuse($this->getClearedInputRefusal('prepareInputForAdd()'), $throw_on_refusal);
         }
 
         // Call the plugin hook - $this->input can be altered
         // This hook get the data altered by the object method
         Plugin::doHook(Hooks::POST_PREPAREADD, $this);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal(Hooks::POST_PREPAREADD . ' hook'));
+            return $this->refuse($this->getClearedInputRefusal(Hooks::POST_PREPAREADD . ' hook'), $throw_on_refusal);
         }
 
         // Check values to inject
@@ -1481,7 +1659,7 @@ class CommonDBTM extends CommonGLPI
         // Process business rules for assets
         $this->assetBusinessRules(RuleAsset::ONADD);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal('the asset business rules'));
+            return $this->refuse($this->getClearedInputRefusal('the asset business rules'), $throw_on_refusal);
         }
 
         $this->fields = [];
@@ -1514,7 +1692,8 @@ class CommonDBTM extends CommonGLPI
                     \sprintf('A unicity constraint refused the creation of a %s.', static::class),
                     '',
                     $this->unicity_errors
-                )
+                ),
+                $throw_on_refusal
             );
         }
 
@@ -1533,7 +1712,8 @@ class CommonDBTM extends CommonGLPI
         }
         if (!$added) {
             return $this->refuse(
-                new ValidationException(\sprintf('The new %s has no field to write into the database.', static::class))
+                new ValidationException(\sprintf('The new %s has no field to write into the database.', static::class)),
+                $throw_on_refusal
             );
         }
 
@@ -1803,22 +1983,35 @@ class CommonDBTM extends CommonGLPI
     {
         global $DB;
 
-        $this->validation_errors = [];
+        $throw_on_refusal = $this->consumeThrowOnRefusal();
 
         if ($DB->isReplica()) {
-            return false;
+            return $this->refuseOnReplica(
+                new UpdateException(
+                    \sprintf(
+                        'Cannot update the %s #%s: the database is a read-only replica.',
+                        static::class,
+                        $input[static::getIndexName()] ?? ''
+                    ),
+                    CrudException::getReadOnlyDatabaseUserMessage()
+                ),
+                $throw_on_refusal
+            );
         }
+
+        $this->validation_errors = [];
 
         if (!array_key_exists(static::getIndexName(), $input)) {
             return $this->refuse(
                 new ValidationException(
                     \sprintf('Cannot update a %s without its `%s` field.', static::class, static::getIndexName())
-                )
+                ),
+                $throw_on_refusal
             );
         }
 
         if (!$this->getFromDB($input[static::getIndexName()])) {
-            return $this->refuse($this->getNotFoundRefusal($input));
+            return $this->refuse($this->getNotFoundRefusal($input), $throw_on_refusal);
         }
 
         // Store input in the object to be available in all sub-method / hook
@@ -1843,19 +2036,19 @@ class CommonDBTM extends CommonGLPI
         // Plugin hook - $this->input can be altered
         Plugin::doHook(Hooks::PRE_ITEM_UPDATE, $this);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal(Hooks::PRE_ITEM_UPDATE . ' hook'));
+            return $this->refuse($this->getClearedInputRefusal(Hooks::PRE_ITEM_UPDATE . ' hook'), $throw_on_refusal);
         }
 
         $this->input = $this->prepareInputForUpdate($this->input);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal('prepareInputForUpdate()'));
+            return $this->refuse($this->getClearedInputRefusal('prepareInputForUpdate()'), $throw_on_refusal);
         }
 
         // Call the plugin hook - $this->input can be altered
         // This hook get the data altered by the object method
         Plugin::doHook(Hooks::POST_PREPAREUPDATE, $this);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal(Hooks::POST_PREPAREUPDATE . ' hook'));
+            return $this->refuse($this->getClearedInputRefusal(Hooks::POST_PREPAREUPDATE . ' hook'), $throw_on_refusal);
         }
 
         $this->filterValues(!isCommandLine());
@@ -1863,7 +2056,7 @@ class CommonDBTM extends CommonGLPI
         //Process business rules for assets
         $this->assetBusinessRules(RuleAsset::ONUPDATE);
         if ($this->isInputCleared()) {
-            return $this->refuse($this->getClearedInputRefusal('the asset business rules'));
+            return $this->refuse($this->getClearedInputRefusal('the asset business rules'), $throw_on_refusal);
         }
 
         // Valid input for update
@@ -1873,7 +2066,8 @@ class CommonDBTM extends CommonGLPI
                     \sprintf('A unicity constraint refused the update of the %s #%s.', static::class, $this->getID()),
                     '',
                     $this->unicity_errors
-                )
+                ),
+                $throw_on_refusal
             );
         }
 
@@ -1972,7 +2166,8 @@ class CommonDBTM extends CommonGLPI
                     return $this->refuse(
                         new ValidationException(
                             \sprintf('The changes of the %s #%s have no field to write into the database.', static::class, $this->getID())
-                        )
+                        ),
+                        $throw_on_refusal
                     );
                 }
 
@@ -2325,14 +2520,27 @@ class CommonDBTM extends CommonGLPI
     {
         global $DB;
 
-        $this->validation_errors = [];
+        $throw_on_refusal = $this->consumeThrowOnRefusal();
 
         if ($DB->isReplica()) {
-            return false;
+            $message = \sprintf(
+                'Cannot %s the %s #%s: the database is a read-only replica.',
+                $force ? 'purge' : 'delete',
+                static::class,
+                $input[static::getIndexName()] ?? ''
+            );
+            return $this->refuseOnReplica(
+                $force
+                    ? new PurgeException($message, CrudException::getReadOnlyDatabaseUserMessage())
+                    : new DeleteException($message, CrudException::getReadOnlyDatabaseUserMessage()),
+                $throw_on_refusal
+            );
         }
 
+        $this->validation_errors = [];
+
         if (!$this->getFromDB($input[static::getIndexName()])) {
-            return $this->refuse($this->getNotFoundRefusal($input));
+            return $this->refuse($this->getNotFoundRefusal($input), $throw_on_refusal);
         }
 
         // Force purge for templates / may not to be deleted / not dynamic lockable items
@@ -2389,7 +2597,8 @@ class CommonDBTM extends CommonGLPI
                         static::class,
                         $force ? Hooks::PRE_ITEM_PURGE : Hooks::PRE_ITEM_DELETE
                     )
-                )
+                ),
+                $throw_on_refusal
             );
         }
 
@@ -2397,7 +2606,8 @@ class CommonDBTM extends CommonGLPI
             return $this->refuse(
                 new ValidationException(
                     \sprintf('Deletion of a %s refused by pre_deleteItem().', static::class)
-                )
+                ),
+                $throw_on_refusal
             );
         }
 
@@ -2423,7 +2633,8 @@ class CommonDBTM extends CommonGLPI
             return $this->refuse(
                 new ValidationException(
                     \sprintf('The %s #%s has not been %s.', static::class, $this->getID(), $force ? 'purged' : 'deleted')
-                )
+                ),
+                $throw_on_refusal
             );
         }
 
@@ -2582,14 +2793,26 @@ class CommonDBTM extends CommonGLPI
     {
         global $DB;
 
-        $this->validation_errors = [];
+        $throw_on_refusal = $this->consumeThrowOnRefusal();
 
         if ($DB->isReplica()) {
-            return false;
+            return $this->refuseOnReplica(
+                new RestoreException(
+                    \sprintf(
+                        'Cannot restore the %s #%s: the database is a read-only replica.',
+                        static::class,
+                        $input[static::getIndexName()] ?? ''
+                    ),
+                    CrudException::getReadOnlyDatabaseUserMessage()
+                ),
+                $throw_on_refusal
+            );
         }
 
+        $this->validation_errors = [];
+
         if (!$this->getFromDB($input[static::getIndexName()])) {
-            return $this->refuse($this->getNotFoundRefusal($input));
+            return $this->refuse($this->getNotFoundRefusal($input), $throw_on_refusal);
         }
 
         if (isset($input['restore'])) {
@@ -2608,7 +2831,8 @@ class CommonDBTM extends CommonGLPI
             return $this->refuse(
                 new ValidationException(
                     \sprintf('Restoration of the %s #%s cancelled by the %s hook.', static::class, $this->getID(), Hooks::PRE_ITEM_RESTORE)
-                )
+                ),
+                $throw_on_refusal
             );
         }
 
@@ -2628,7 +2852,8 @@ class CommonDBTM extends CommonGLPI
         if (!$restored) {
             // The item cannot be put in the trashbin, so it cannot be restored from it
             return $this->refuse(
-                new ValidationException(\sprintf('The %s #%s cannot be restored.', static::class, $this->getID()))
+                new ValidationException(\sprintf('The %s #%s cannot be restored.', static::class, $this->getID())),
+                $throw_on_refusal
             );
         }
 

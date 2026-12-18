@@ -40,8 +40,8 @@ use Throwable;
  * Thrown when a CRUD operation is refused for a business reason: an input that does not pass
  * the validation rules, a unicity constraint, or a plugin hook that cancelled the operation.
  *
- * Unlike the other CRUD exceptions, this one does not (yet) reach the callers: `CommonDBTM`
- * reports such refusals by returning `false`. Refused fields, when known,
+ * Unlike the other CRUD exceptions, this one only reaches the callers of the `*OrFail()` methods
+ * of `CommonDBTM`; the other CRUD methods report their refusals by returning `false`. Refused fields, when known,
  * are exposed through `getFieldErrors()` and kept available on the item itself through
  * `CommonDBTM::getValidationErrors()`.
  */
