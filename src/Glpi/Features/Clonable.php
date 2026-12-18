@@ -37,6 +37,8 @@ namespace Glpi\Features;
 
 use CommonDBConnexity;
 use CommonDBTM;
+use Glpi\Exception\Crud\AddException;
+use Glpi\Exception\Crud\CloneException;
 use Infocom;
 use ReflectionMethod;
 use Session;
@@ -249,13 +251,17 @@ trait Clonable
      * @param bool $history do history log ?
      * @param bool $clone_as_template If true, the resulting clone will be a template
      *
-     * @return false|int The new ID of the clone (or false if fail)
+     * @return false|int The new ID of the clone, or false if the creation of the clone has been
+     *                   refused for a business reason, or if the database is a read-only replica.
+     *
+     * @throws CloneException if the clone cannot be created because of a failed database query
      */
     public function clone(array $override_input = [], bool $history = true, bool $clone_as_template = false, bool $clean_mapper = true)
     {
         global $DB;
 
         if ($DB->isReplica()) {
+            // Write operations are silently refused on a read-only replica
             return false;
         }
         $new_item = new static();
@@ -289,27 +295,40 @@ trait Clonable
         $input = $new_item->prepareInputForClone($input);
 
         $input['clone'] = true;
-        $newID = $new_item->add($input, [], $history);
 
-        if ($newID !== false) {
-            // Mapping the id make sure it is accessible to children clone and
-            // post clone processes.
-            CloneMapper::getInstance()->addMappedItem(static::class, $old_id, $newID);
-            $new_item->cloneRelations($this, $history);
-            $new_item->post_clone($this, $history);
-
-            if (
-                Infocom::canApplyOn($this)
-                && isset($new_item->input['states_id'])
-                && !($new_item->input['is_template'] ?? false)
-            ) {
-                //Check if we have to automatically fill dates
-                Infocom::manageDateOnStatusChange($new_item);
+        try {
+            try {
+                $newID = $new_item->add($input, [], $history);
+            } catch (AddException $e) {
+                throw new CloneException(
+                    \sprintf('Cannot create the clone of the %s #%s.', static::class, $old_id),
+                    $e->getUserMessage(),
+                    $e->getCode(),
+                    $e
+                );
             }
-        }
 
-        if ($clean_mapper) {
-            CloneMapper::getInstance()->cleanMappedIds();
+            if ($newID !== false) {
+                // Mapping the id make sure it is accessible to children clone and
+                // post clone processes.
+                CloneMapper::getInstance()->addMappedItem(static::class, $old_id, $newID);
+                $new_item->cloneRelations($this, $history);
+                $new_item->post_clone($this, $history);
+
+                if (
+                    Infocom::canApplyOn($this)
+                    && isset($new_item->input['states_id'])
+                    && !($new_item->input['is_template'] ?? false)
+                ) {
+                    //Check if we have to automatically fill dates
+                    Infocom::manageDateOnStatusChange($new_item);
+                }
+            }
+        } finally {
+            // Make sure the mapper is cleaned even when the clone creation fails
+            if ($clean_mapper) {
+                CloneMapper::getInstance()->cleanMappedIds();
+            }
         }
 
         return $newID;

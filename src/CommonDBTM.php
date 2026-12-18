@@ -40,7 +40,14 @@ use Glpi\DBAL\QueryIdentifier;
 use Glpi\DBAL\QueryParam;
 use Glpi\Debug\Profiler;
 use Glpi\Event;
+use Glpi\Exception\Crud\AddException;
+use Glpi\Exception\Crud\CloneException;
+use Glpi\Exception\Crud\DeleteException;
+use Glpi\Exception\Crud\PurgeException;
+use Glpi\Exception\Crud\RestoreException;
+use Glpi\Exception\Crud\UpdateException;
 use Glpi\Exception\Crud\ValidationException;
+use Glpi\Exception\Database\QueryException;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\Http\NotFoundHttpException;
@@ -1389,6 +1396,9 @@ class CommonDBTM extends CommonGLPI
      *                   for a business reason (invalid input, unicity constraint, cancellation
      *                   by a plugin hook), or if the database is a read-only replica.
      *                   See `getValidationErrors()`.
+     *
+     * @throws AddException   if the item cannot be added because of a failed database query
+     * @throws CloneException if the item is a clone that cannot be created
      **/
     public function add(array $input, $options = [], $history = true)
     {
@@ -1508,7 +1518,20 @@ class CommonDBTM extends CommonGLPI
             );
         }
 
-        if ($this->addToDB() === false) {
+        $db_error = null;
+        try {
+            $added = $this->addToDB() !== false;
+        } catch (QueryException|StatementException $e) {
+            $added = false;
+            $db_error = $e;
+        }
+        if ($db_error !== null) {
+            throw new AddException(
+                \sprintf('Cannot write the new %s into the database.', static::class),
+                previous: $db_error
+            );
+        }
+        if (!$added) {
             return $this->refuse(
                 new ValidationException(\sprintf('The new %s has no field to write into the database.', static::class))
             );
@@ -1773,6 +1796,8 @@ class CommonDBTM extends CommonGLPI
      *              (invalid input, unicity constraint, cancellation by a plugin hook), or if the
      *              item to update cannot be found, or if the database is a read-only replica.
      *              See `getValidationErrors()`.
+     *
+     * @throws UpdateException if the item cannot be updated because of a failed database query
      **/
     public function update(array $input, $history = true, $options = [])
     {
@@ -1925,10 +1950,23 @@ class CommonDBTM extends CommonGLPI
 
             $this->cleanLockeds();
             if (count($this->updates)) {
-                $updated = $this->updateInDB(
-                    $this->updates,
-                    ($this->dohistory && $history ? $this->oldvalues : [])
-                );
+                $db_error = null;
+                try {
+                    $updated = $this->updateInDB(
+                        $this->updates,
+                        ($this->dohistory && $history ? $this->oldvalues : [])
+                    );
+                } catch (QueryException|StatementException $e) {
+                    $updated = false;
+                    $db_error = $e;
+                }
+                if ($db_error !== null) {
+                    $this->restoreInput();
+                    throw new UpdateException(
+                        \sprintf('Cannot write the changes of the %s #%s into the database.', static::class, $this->getID()),
+                        previous: $db_error
+                    );
+                }
                 if (!$updated) {
                     $this->restoreInput();
                     return $this->refuse(
@@ -2279,6 +2317,9 @@ class CommonDBTM extends CommonGLPI
      * @return bool true on success, false if the deletion has been refused for a business reason
      *              (`pre_deleteItem()`, cancellation by a plugin hook), or if the item to delete
      *              cannot be found, or if the database is a read-only replica.
+     *
+     * @throws DeleteException if the item cannot be deleted because of a failed database query
+     * @throws PurgeException  if the item cannot be purged because of a failed database query
      */
     public function delete(array $input, $force = false, $history = true)
     {
@@ -2360,7 +2401,25 @@ class CommonDBTM extends CommonGLPI
             );
         }
 
-        if (!$this->deleteFromDB($force)) {
+        $db_error = null;
+        try {
+            $deleted = $this->deleteFromDB($force);
+        } catch (QueryException|StatementException $e) {
+            $deleted = false;
+            $db_error = $e;
+        }
+        if ($db_error !== null) {
+            $message = \sprintf(
+                'Cannot %s the %s #%s from the database.',
+                $force ? 'purge' : 'delete',
+                static::class,
+                $this->getID()
+            );
+            throw $force
+                ? new PurgeException($message, previous: $db_error)
+                : new DeleteException($message, previous: $db_error);
+        }
+        if (!$deleted) {
             return $this->refuse(
                 new ValidationException(
                     \sprintf('The %s #%s has not been %s.', static::class, $this->getID(), $force ? 'purged' : 'deleted')
@@ -2514,12 +2573,20 @@ class CommonDBTM extends CommonGLPI
      * @param bool                $history do history log ? (default true)
      *
      * @return bool true on success, false if the restoration has been cancelled by a plugin
-     *              hook, or if the item to restore cannot be found or cannot be put in the
-     *              trashbin.
+     *              hook, if the item to restore cannot be found or cannot be put in the
+     *              trashbin, or if the database is a read-only replica.
+     *
+     * @throws RestoreException if the item cannot be restored because of a failed database query
      */
     public function restore(array $input, $history = true)
     {
+        global $DB;
+
         $this->validation_errors = [];
+
+        if ($DB->isReplica()) {
+            return false;
+        }
 
         if (!$this->getFromDB($input[static::getIndexName()])) {
             return $this->refuse($this->getNotFoundRefusal($input));
@@ -2545,7 +2612,20 @@ class CommonDBTM extends CommonGLPI
             );
         }
 
-        if (!$this->restoreInDB()) {
+        $db_error = null;
+        try {
+            $restored = $this->restoreInDB();
+        } catch (QueryException|StatementException $e) {
+            $restored = false;
+            $db_error = $e;
+        }
+        if ($db_error !== null) {
+            throw new RestoreException(
+                \sprintf('Cannot restore the %s #%s in the database.', static::class, $this->getID()),
+                previous: $db_error
+            );
+        }
+        if (!$restored) {
             // The item cannot be put in the trashbin, so it cannot be restored from it
             return $this->refuse(
                 new ValidationException(\sprintf('The %s #%s cannot be restored.', static::class, $this->getID()))
@@ -4992,7 +5072,14 @@ class CommonDBTM extends CommonGLPI
      * @param bool  $force   force purge not on put in trashbin (default false)
      * @param bool  $history do history log ? (true by default)
      *
-     * @return bool false if a deletion failed or there was nothing to delete (criteria did not match any entry)
+     * @return bool false if a deletion has been refused or there was nothing to delete (criteria
+     *              did not match any entry)
+     *
+     * @throws DeleteException  if an item cannot be deleted for a technical reason. The remaining
+     *                          items are then left untouched.
+     * @throws PurgeException   if an item cannot be purged for a technical reason. The remaining
+     *                          items are then left untouched.
+     * @throws RuntimeException if an underlying database query fails
      **/
     public function deleteByCriteria($crit = [], $force = false, $history = true)
     {

@@ -44,7 +44,12 @@ use Entity;
 use FieldUnicity;
 use Glpi\Event;
 use Glpi\Exception\Crud\AddException;
+use Glpi\Exception\Crud\DeleteException;
+use Glpi\Exception\Crud\PurgeException;
+use Glpi\Exception\Crud\RestoreException;
+use Glpi\Exception\Crud\UpdateException;
 use Glpi\Exception\Crud\ValidationException;
+use Glpi\Exception\Database\QueryException;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\Http\NotFoundHttpException;
 use Glpi\Exception\RedirectException;
@@ -1479,6 +1484,154 @@ class CommonDBTMTest extends DbTestCase
             ])
         );
         $this->assertSame([], $computer->getValidationErrors());
+    }
+
+    public static function databaseErrorCrudProvider(): iterable
+    {
+        yield 'add' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->add([
+                'name' => 'database error',
+                'entities_id' => getItemByTypeName('Entity', '_test_root_entity', true),
+            ]),
+            'exception' => AddException::class,
+            'message' => 'Cannot write the new %s into the database.',
+        ];
+        yield 'update' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->update([
+                'id' => $computers_id,
+                'name' => 'database error',
+            ]),
+            'exception' => UpdateException::class,
+            'message' => 'Cannot write the changes of the %s #%d into the database.',
+        ];
+        yield 'delete' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->delete(['id' => $computers_id]),
+            'exception' => DeleteException::class,
+            'message' => 'Cannot delete the %s #%d from the database.',
+        ];
+        yield 'purge' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->delete(['id' => $computers_id], true),
+            'exception' => PurgeException::class,
+            'message' => 'Cannot purge the %s #%d from the database.',
+        ];
+        yield 'restore' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->restore(['id' => $computers_id]),
+            'exception' => RestoreException::class,
+            'message' => 'Cannot restore the %s #%d in the database.',
+        ];
+    }
+
+    #[DataProvider('databaseErrorCrudProvider')]
+    public function testDatabaseErrorIsWrappedInCrudException(callable $callback, string $exception, string $message): void
+    {
+        $this->login();
+
+        $computers_id = $this->createItem(Computer::class, [
+            'name' => __FUNCTION__,
+            'entities_id' => $this->getTestRootEntity(true),
+            'is_deleted' => 1,
+        ])->getID();
+
+        // Every database write fails, as it would on a broken query
+        $computer = new class extends Computer {
+            public static function getTable($classname = null)
+            {
+                return Computer::getTable();
+            }
+
+            public function addToDB()
+            {
+                throw new QueryException('Simulated query failure');
+            }
+
+            public function updateInDB($updates, $oldvalues = [])
+            {
+                throw new QueryException('Simulated query failure');
+            }
+
+            public function deleteFromDB($force = false)
+            {
+                throw new QueryException('Simulated query failure');
+            }
+
+            public function restoreInDB()
+            {
+                throw new QueryException('Simulated query failure');
+            }
+        };
+
+        $e = $this->getThrownException($exception, fn() => $callback($computer, $computers_id));
+        $this->assertSame(\sprintf($message, $computer::class, $computers_id), $e->getMessage());
+        $this->assertSame('An error occurred while processing your request.', $e->getUserMessage());
+        $this->assertInstanceOf(QueryException::class, $e->getPrevious());
+        $this->assertSame('Simulated query failure', $e->getPrevious()->getMessage());
+    }
+
+    public static function writeWithoutDatabaseErrorProvider(): iterable
+    {
+        yield 'add' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->add([
+                'name' => 'nothing written',
+                'entities_id' => getItemByTypeName('Entity', '_test_root_entity', true),
+            ]),
+        ];
+        yield 'update' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->update([
+                'id' => $computers_id,
+                'name' => 'nothing written',
+            ]),
+        ];
+        yield 'delete' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->delete(['id' => $computers_id]),
+        ];
+        yield 'purge' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->delete(['id' => $computers_id], true),
+        ];
+        yield 'restore' => [
+            'callback' => static fn(Computer $computer, int $computers_id) => $computer->restore(['id' => $computers_id]),
+        ];
+    }
+
+    #[DataProvider('writeWithoutDatabaseErrorProvider')]
+    public function testWriteWithoutDatabaseErrorIsARefusal(callable $callback): void
+    {
+        $this->login();
+
+        $computers_id = $this->createItem(Computer::class, [
+            'name' => __FUNCTION__,
+            'entities_id' => $this->getTestRootEntity(true),
+            'is_deleted' => 1,
+        ])->getID();
+
+        // Nothing is written, without any database error (e.g. no field to write)
+        $computer = new class extends Computer {
+            public static function getTable($classname = null)
+            {
+                return Computer::getTable();
+            }
+
+            public function addToDB()
+            {
+                return false;
+            }
+
+            public function updateInDB($updates, $oldvalues = [])
+            {
+                return false;
+            }
+
+            public function deleteFromDB($force = false)
+            {
+                return false;
+            }
+
+            public function restoreInDB()
+            {
+                return false;
+            }
+        };
+
+        $this->assertFalse($callback($computer, $computers_id));
     }
 
     public function testValidationExceptionAfterTheWriteIsNotARefusal(): void
