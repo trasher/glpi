@@ -63,7 +63,7 @@ return RectorConfig::configure()
         ],
         IfToNullCoalescingAssignRector::class, // Too much changes, may be done in another PR
     ])
-    ->withPhpVersion(PhpVersion::PHP_83)
+    ->withPhpVersion(PhpVersion::PHP_84)
     ->withCache(
         cacheClass: FileCacheStorage::class,
         cacheDirectory: 'files/_cache/rector',
