@@ -40,6 +40,7 @@ use Glpi\DBAL\QueryIdentifier;
 use Glpi\DBAL\QueryParam;
 use Glpi\Debug\Profiler;
 use Glpi\Event;
+use Glpi\Exception\Crud\ValidationException;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\Http\NotFoundHttpException;
@@ -102,6 +103,22 @@ class CommonDBTM extends CommonGLPI
      * @var array<string,mixed>
      */
     public array $oldvalues = [];
+
+    /**
+     * Error messages indexed by field name, set when the last CRUD operation has been refused
+     * for a business reason. Filled during add/update/delete/restore process.
+     *
+     * @var array<string,string>
+     */
+    protected array $validation_errors = [];
+
+    /**
+     * Error messages indexed by field name, set by `checkUnicity()` for the fields that broke a
+     * unicity constraint.
+     *
+     * @var array<string,string>
+     */
+    private array $unicity_errors = [];
 
 
     /**
@@ -1298,6 +1315,21 @@ class CommonDBTM extends CommonGLPI
     // Common functions
 
     /**
+     * Get the error messages, indexed by field name, of the last CRUD operation that has been
+     * refused for a business reason.
+     *
+     * Only populated when the refusal is able to tell which fields are at fault; a refusal
+     * coming from `prepareInputForAdd()`, `prepareInputForUpdate()`, `pre_deleteItem()` or from
+     * a plugin hook usually reports itself through `Session::addMessageAfterRedirect()` instead.
+     *
+     * @return array<string,string>
+     */
+    final public function getValidationErrors(): array
+    {
+        return $this->validation_errors;
+    }
+
+    /**
      * Check whether `$this->input` has been cleared during the ongoing CRUD operation.
      *
      * `prepareInputForAdd()`, `prepareInputForUpdate()` and the `pre_*` plugin hooks all cancel
@@ -1312,6 +1344,39 @@ class CommonDBTM extends CommonGLPI
     }
 
     /**
+     * Get the refusal of an operation whose input has been cleared by `$reason`.
+     */
+    private function getClearedInputRefusal(string $reason): ValidationException
+    {
+        return new ValidationException(
+            \sprintf('Operation on %s cancelled by %s.', static::class, $reason)
+        );
+    }
+
+    /**
+     * Record a business refusal of the ongoing CRUD operation.
+     */
+    private function refuse(ValidationException $refusal): false
+    {
+        $this->validation_errors = $refusal->getFieldErrors();
+
+        return false;
+    }
+
+    /**
+     * Build the refusal of an operation on an item that cannot be found.
+     *
+     * @param array<string,mixed> $input
+     */
+    private function getNotFoundRefusal(array $input): ValidationException
+    {
+        return new ValidationException(
+            \sprintf('The %s #%s cannot be found.', static::class, $input[static::getIndexName()] ?? ''),
+            __('Item not found')
+        );
+    }
+
+    /**
      * Add an item in the database with all it's items.
      *
      * @param array<string,mixed> $input   the _POST vars returned by the item form when press add
@@ -1323,10 +1388,13 @@ class CommonDBTM extends CommonGLPI
      * @return false|int the new ID of the added item, or false if the addition has been refused
      *                   for a business reason (invalid input, unicity constraint, cancellation
      *                   by a plugin hook), or if the database is a read-only replica.
+     *                   See `getValidationErrors()`.
      **/
     public function add(array $input, $options = [], $history = true)
     {
         global $CFG_GLPI, $DB;
+
+        $this->validation_errors = [];
 
         if ($DB->isReplica()) {
             return false;
@@ -1348,7 +1416,11 @@ class CommonDBTM extends CommonGLPI
             if (isset($id_to_clone) && $this->getFromDB($id_to_clone)) {
                 $clone_id = $this->clone($input, $history);
                 if ($clone_id === false) {
-                    return false;
+                    return $this->refuse(
+                        new ValidationException(
+                            \sprintf('The creation of the clone of the %s #%s has been refused.', static::class, $id_to_clone)
+                        )
+                    );
                 }
                 $this->getFromDB($clone_id); // Load created items fields
                 return $clone_id;
@@ -1378,19 +1450,19 @@ class CommonDBTM extends CommonGLPI
         // This hook get the data from the form, not yet altered
         Plugin::doHook(Hooks::PRE_ITEM_ADD, $this);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal(Hooks::PRE_ITEM_ADD . ' hook'));
         }
 
         $this->input = $this->prepareInputForAdd($this->input);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal('prepareInputForAdd()'));
         }
 
         // Call the plugin hook - $this->input can be altered
         // This hook get the data altered by the object method
         Plugin::doHook(Hooks::POST_PREPAREADD, $this);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal(Hooks::POST_PREPAREADD . ' hook'));
         }
 
         // Check values to inject
@@ -1399,7 +1471,7 @@ class CommonDBTM extends CommonGLPI
         // Process business rules for assets
         $this->assetBusinessRules(RuleAsset::ONADD);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal('the asset business rules'));
         }
 
         $this->fields = [];
@@ -1427,11 +1499,19 @@ class CommonDBTM extends CommonGLPI
         }
 
         if (!$this->checkUnicity(true, $options)) {
-            return false;
+            return $this->refuse(
+                new ValidationException(
+                    \sprintf('A unicity constraint refused the creation of a %s.', static::class),
+                    '',
+                    $this->unicity_errors
+                )
+            );
         }
 
         if ($this->addToDB() === false) {
-            return false;
+            return $this->refuse(
+                new ValidationException(\sprintf('The new %s has no field to write into the database.', static::class))
+            );
         }
 
         if ($this->dohistory && $history) {
@@ -1692,21 +1772,28 @@ class CommonDBTM extends CommonGLPI
      * @return bool true on success, false if the update has been refused for a business reason
      *              (invalid input, unicity constraint, cancellation by a plugin hook), or if the
      *              item to update cannot be found, or if the database is a read-only replica.
+     *              See `getValidationErrors()`.
      **/
     public function update(array $input, $history = true, $options = [])
     {
         global $DB;
+
+        $this->validation_errors = [];
 
         if ($DB->isReplica()) {
             return false;
         }
 
         if (!array_key_exists(static::getIndexName(), $input)) {
-            return false;
+            return $this->refuse(
+                new ValidationException(
+                    \sprintf('Cannot update a %s without its `%s` field.', static::class, static::getIndexName())
+                )
+            );
         }
 
         if (!$this->getFromDB($input[static::getIndexName()])) {
-            return false;
+            return $this->refuse($this->getNotFoundRefusal($input));
         }
 
         // Store input in the object to be available in all sub-method / hook
@@ -1731,19 +1818,19 @@ class CommonDBTM extends CommonGLPI
         // Plugin hook - $this->input can be altered
         Plugin::doHook(Hooks::PRE_ITEM_UPDATE, $this);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal(Hooks::PRE_ITEM_UPDATE . ' hook'));
         }
 
         $this->input = $this->prepareInputForUpdate($this->input);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal('prepareInputForUpdate()'));
         }
 
         // Call the plugin hook - $this->input can be altered
         // This hook get the data altered by the object method
         Plugin::doHook(Hooks::POST_PREPAREUPDATE, $this);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal(Hooks::POST_PREPAREUPDATE . ' hook'));
         }
 
         $this->filterValues(!isCommandLine());
@@ -1751,12 +1838,18 @@ class CommonDBTM extends CommonGLPI
         //Process business rules for assets
         $this->assetBusinessRules(RuleAsset::ONUPDATE);
         if ($this->isInputCleared()) {
-            return false;
+            return $this->refuse($this->getClearedInputRefusal('the asset business rules'));
         }
 
         // Valid input for update
         if (!$this->checkUnicity(false, $options)) {
-            return false;
+            return $this->refuse(
+                new ValidationException(
+                    \sprintf('A unicity constraint refused the update of the %s #%s.', static::class, $this->getID()),
+                    '',
+                    $this->unicity_errors
+                )
+            );
         }
 
         // Fill the update-array with changes
@@ -1838,7 +1931,11 @@ class CommonDBTM extends CommonGLPI
                 );
                 if (!$updated) {
                     $this->restoreInput();
-                    return false;
+                    return $this->refuse(
+                        new ValidationException(
+                            \sprintf('The changes of the %s #%s have no field to write into the database.', static::class, $this->getID())
+                        )
+                    );
                 }
 
                 $this->manageLocks();
@@ -2187,12 +2284,14 @@ class CommonDBTM extends CommonGLPI
     {
         global $DB;
 
+        $this->validation_errors = [];
+
         if ($DB->isReplica()) {
             return false;
         }
 
         if (!$this->getFromDB($input[static::getIndexName()])) {
-            return false;
+            return $this->refuse($this->getNotFoundRefusal($input));
         }
 
         // Force purge for templates / may not to be deleted / not dynamic lockable items
@@ -2242,15 +2341,31 @@ class CommonDBTM extends CommonGLPI
 
         if (!is_array($this->input)) {
             // $input clear by a hook to cancel delete
-            return false;
+            return $this->refuse(
+                new ValidationException(
+                    \sprintf(
+                        'Deletion of a %s cancelled by the %s hook.',
+                        static::class,
+                        $force ? Hooks::PRE_ITEM_PURGE : Hooks::PRE_ITEM_DELETE
+                    )
+                )
+            );
         }
 
         if (!$this->pre_deleteItem()) {
-            return false;
+            return $this->refuse(
+                new ValidationException(
+                    \sprintf('Deletion of a %s refused by pre_deleteItem().', static::class)
+                )
+            );
         }
 
         if (!$this->deleteFromDB($force)) {
-            return false;
+            return $this->refuse(
+                new ValidationException(
+                    \sprintf('The %s #%s has not been %s.', static::class, $this->getID(), $force ? 'purged' : 'deleted')
+                )
+            );
         }
 
         Webhook::raise('delete', $this);
@@ -2404,8 +2519,10 @@ class CommonDBTM extends CommonGLPI
      */
     public function restore(array $input, $history = true)
     {
+        $this->validation_errors = [];
+
         if (!$this->getFromDB($input[static::getIndexName()])) {
-            return false;
+            return $this->refuse($this->getNotFoundRefusal($input));
         }
 
         if (isset($input['restore'])) {
@@ -2421,12 +2538,18 @@ class CommonDBTM extends CommonGLPI
         Plugin::doHook(Hooks::PRE_ITEM_RESTORE, $this);
         if (!is_array($this->input)) {
             // $input clear by a hook to cancel restore
-            return false;
+            return $this->refuse(
+                new ValidationException(
+                    \sprintf('Restoration of the %s #%s cancelled by the %s hook.', static::class, $this->getID(), Hooks::PRE_ITEM_RESTORE)
+                )
+            );
         }
 
         if (!$this->restoreInDB()) {
             // The item cannot be put in the trashbin, so it cannot be restored from it
-            return false;
+            return $this->refuse(
+                new ValidationException(\sprintf('The %s #%s cannot be restored.', static::class, $this->getID()))
+            );
         }
 
         $this->addMessageOnRestoreAction();
@@ -4706,6 +4829,7 @@ class CommonDBTM extends CommonGLPI
         }
 
         $result = true;
+        $this->unicity_errors = [];
 
         //Do not check unicity when creating infocoms or if checking is explicitly disabled
         if ($p['disable_unicity_check']) {
@@ -4833,6 +4957,9 @@ class CommonDBTM extends CommonGLPI
                             }
                             if ($fields['action_refuse']) {
                                 $result = false;
+                                foreach (explode(',', $fields['fields']) as $field) {
+                                    $this->unicity_errors[$field] = __('This value is already used');
+                                }
                             }
                             if ($fields['action_notify']) {
                                 $params = [
