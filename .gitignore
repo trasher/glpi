@@ -56,5 +56,9 @@ phpstan.neon
 /tests/e2e/results-isolated/
 /tests/e2e/output/
 /tests/e2e/output-isolated/
+/tests/e2e/results-web-install/
+/tests/e2e/output-web-install/
+/tests/e2e/web_install/glpi_config/
+/tests/e2e/web_install/glpi_files/
 /tests/e2e/.env.local
 !/tests/e2e/.env

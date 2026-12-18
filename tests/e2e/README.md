@@ -60,6 +60,21 @@ make playwright-isolated c=tests/e2e/specs/example.spec.isolated.ts
 make playwright-isolated-report
 ```
 
+#### Execute the web installation test
+
+The web installation test (see [Web installation test](#web-installation-test))
+runs on its own server, exposed on the `8091` port of the `app` container:
+
+```sh
+make playwright-web-install
+make playwright-web-install-report
+```
+
+If the `8091` port is not exposed by your docker setup, add it in your docker
+override file. The password of the database `root` user is `glpi` by default; it
+can be changed with the `E2E_WEB_INSTALL_DB_PASSWORD` variable, in the
+`.env.local` file.
+
 ### Without docker
 
 #### Install playwright browsers
@@ -117,6 +132,27 @@ npx playwright test --ui
 npx playwright test -c playwright.isolated.config.ts
 npx playwright show-report tests/e2e/results-isolated
 ```
+
+#### Execute the web installation test
+
+Playwright starts the dedicated server itself, using the `php` binary found in
+your `PATH`. The database settings must be given to both the server and the
+test with the following variables:
+
+- `E2E_WEB_INSTALL_DB_HOST` (default: `db`);
+- `E2E_WEB_INSTALL_DB_USER` (default: `root`), it must be allowed to create and
+  drop the test database;
+- `E2E_WEB_INSTALL_DB_PASSWORD` (default: empty);
+- `E2E_WEB_INSTALL_DB_NAME` (default: `glpi_e2e_web_install`), this database is
+  dropped each time the server starts.
+
+```sh
+E2E_WEB_INSTALL_DB_HOST=localhost npx playwright test -c playwright.web_install.config.ts
+npx playwright show-report tests/e2e/results-web-install
+```
+
+To use another port, set both `E2E_WEB_INSTALL_PORT` (server side) and
+`E2E_WEB_INSTALL_BASE_URL` (test side).
 
 ## Writing tests
 
@@ -437,6 +473,21 @@ test.afterEach(async ({ api }) => {
 
 Do not put a test in an isolated file if you can avoid it: the isolated tests
 run one at a time, thus they are much slower than the parallel ones.
+
+### Web installation test
+
+All the other tests run on an already installed GLPI instance, where the
+installation wizard is not reachable anymore.
+
+The `web_install/specs/web_install.spec.ts` test goes through the whole
+installation wizard instead. It runs on a dedicated PHP built-in server, started
+by `web_install/serve.php`, that uses its own configuration and data directories
+(`web_install/glpi_config` and `web_install/glpi_files`) and its own database.
+They are all emptied each time the server starts, thus the test can't be
+retried without restarting the server.
+
+This test does not use the `glpi_fixture`: there is no GLPI instance, account or
+API to rely on before the installation.
 
 ## Debugging CI failures
 

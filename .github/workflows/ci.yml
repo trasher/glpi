@@ -331,15 +331,29 @@ jobs:
             app npx playwright test \
             -c playwright.isolated.config.ts \
             --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}
+      # This test installs GLPI from scratch on a dedicated PHP built-in server
+      # (started by Playwright, see `playwright.web_install.config.ts`).
+      # It is a single test, thus it is only executed by the first shard.
+      - name: Run web installation Playwright test
+        if: ${{ !cancelled() && matrix.shardIndex == 1 }}
+        run: |
+          docker compose exec -T \
+            -e PLAYWRIGHT_BLOB_OUTPUT_NAME=report-web-install.zip \
+            app npx playwright test \
+            -c playwright.web_install.config.ts
       - name: Check for PHP errors
         if: ${{ !cancelled() }}
         run: |
-          if [[ -s tests/e2e/glpi_files/_log/php-errors.log ]]; then
-            echo "PHP errors detected in log file"
-            echo "==============================="
-            cat tests/e2e/glpi_files/_log/php-errors.log
-            exit 1
-          fi
+          errors=0
+          for log_file in tests/e2e/glpi_files/_log/php-errors.log tests/e2e/web_install/glpi_files/_log/php-errors.log; do
+            if [[ -s $log_file ]]; then
+              echo "PHP errors detected in $log_file"
+              echo "==============================="
+              cat $log_file
+              errors=1
+            fi
+          done
+          exit $errors
       - name: Upload blob report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7.0.2
@@ -355,6 +369,13 @@ jobs:
         with:
           name: blob-report-isolated-${{ matrix.shardIndex }}
           path: blob-report-isolated/
+          retention-days: 1
+      - name: Upload web installation blob report
+        if: ${{ !cancelled() && matrix.shardIndex == 1 }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: blob-report-web-install
+          path: blob-report-web-install/
           retention-days: 1
 
   playwright-merge-reports:
