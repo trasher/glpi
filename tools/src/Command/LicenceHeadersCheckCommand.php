@@ -770,6 +770,8 @@ final class LicenceHeadersCheckCommand extends AbstractCommand
                     'tests\/fixtures',
                     'tests\/e2e\/glpi_config',
                     'tests\/e2e\/glpi_files',
+                    'tests\/e2e\/web_install\/glpi_config',
+                    'tests\/e2e\/web_install\/glpi_files',
                 ]
             );
         }

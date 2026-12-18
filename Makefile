@@ -15,6 +15,12 @@ PLAYWRIGHT_VERSION = $(shell $(PHP) jq -r '.packages["node_modules/@playwright/t
 include tests/e2e/.env
 -include tests/e2e/.env.local
 
+# Web installation test server (see tests/e2e/web_install/serve.php).
+# The database credentials are the ones of the `db` service.
+E2E_WEB_INSTALL_BASE_URL ?= http://localhost:8091
+E2E_WEB_INSTALL_DB_PASSWORD ?= glpi
+E2E_WEB_INSTALL_PID_FILE = tests/e2e/web_install/glpi_files/server.pid
+
 # See: https://playwright.dev/docs/docker
 DOCKER_TTY_FLAGS = $(shell [ -t 0 ] && echo "-it")
 PLAYWRIGHT = docker run \
@@ -25,6 +31,8 @@ PLAYWRIGHT = docker run \
 	-v .:/app \
 	-w /app \
 	-e E2E_BASE_URL=$(E2E_BASE_URL) \
+	-e E2E_WEB_INSTALL_BASE_URL=$(E2E_WEB_INSTALL_BASE_URL) \
+	-e E2E_WEB_INSTALL_DB_PASSWORD=$(E2E_WEB_INSTALL_DB_PASSWORD) \
 	--network host \
 	mcr.microsoft.com/playwright:v$(PLAYWRIGHT_VERSION)-noble \
 	npx playwright
@@ -309,6 +317,16 @@ playwright-isolated: e2e-db-check ## Run the isolated playwright tests (tests th
 	$(PLAYWRIGHT) test -c playwright.isolated.config.ts $(c)
 .PHONY: playwright-isolated
 
+playwright-web-install: ## Run the web installation playwright test (installs GLPI from scratch on a dedicated server)
+	@$(eval c ?=)
+	@$(PHP) bash -c 'if [ -f $(E2E_WEB_INSTALL_PID_FILE) ]; then kill "$$(cat $(E2E_WEB_INSTALL_PID_FILE))" 2>/dev/null; fi; true'
+	$(COMPOSE) exec -d -e E2E_WEB_INSTALL_DB_PASSWORD=$(E2E_WEB_INSTALL_DB_PASSWORD) app php tests/e2e/web_install/serve.php
+	@$(PHP) php -r 'for ($$i = 0; $$i < 50 && !@fsockopen("localhost", 8091); $$i++) { usleep(200000); }'
+	@status=0; $(PLAYWRIGHT) test -c playwright.web_install.config.ts $(c) || status=$$?; \
+	$(PHP) bash -c 'kill "$$(cat $(E2E_WEB_INSTALL_PID_FILE))"'; \
+	exit $$status
+.PHONY: playwright-web-install
+
 playwright-report: ## View playwright reports
 	@$(eval c ?=)
 	$(CONSOLE) config:set url_base $(E2E_BASE_URL) --env=e2e_testing
@@ -320,6 +338,11 @@ playwright-isolated-report: ## View the isolated playwright reports
 	$(CONSOLE) config:set url_base $(E2E_BASE_URL) --env=e2e_testing
 	$(PLAYWRIGHT) show-report tests/e2e/results-isolated --host=0.0.0.0 $(c)
 .PHONY: playwright-isolated-report
+
+playwright-web-install-report: ## View the web installation playwright report
+	@$(eval c ?=)
+	$(PLAYWRIGHT) show-report tests/e2e/results-web-install --host=0.0.0.0 $(c)
+.PHONY: playwright-web-install-report
 
 playwright-ui: e2e-db-check ## Open playwright's UI mode
 	@$(eval c ?=)
