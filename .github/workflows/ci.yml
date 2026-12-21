@@ -338,7 +338,6 @@ jobs:
         if: ${{ !cancelled() && matrix.shardIndex == 1 }}
         run: |
           docker compose exec -T \
-            -e PLAYWRIGHT_BLOB_OUTPUT_NAME=report-web-install.zip \
             app npx playwright test \
             -c playwright.web_install.config.ts
       - name: Check for PHP errors
@@ -370,13 +369,13 @@ jobs:
           name: blob-report-isolated-${{ matrix.shardIndex }}
           path: blob-report-isolated/
           retention-days: 1
-      - name: Upload web installation blob report
+      # Not merged with the other reports, as it uses a different test directory.
+      - name: Upload web installation HTML report
         if: ${{ !cancelled() && matrix.shardIndex == 1 }}
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: blob-report-web-install
-          path: blob-report-web-install/
-          retention-days: 1
+          name: playwright-report-web-install
+          path: tests/e2e/results-web-install/
 
   playwright-merge-reports:
     if: ${{ !cancelled() && (github.repository == 'glpi-project/glpi' || (github.event_name != 'schedule' && (github.event_name != 'push' || vars.CI_SKIP_PUSH != 'true'))) }}

@@ -30,6 +30,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  *
  * ---------------------------------------------------------------------
+ */
 
 /**
  * Router of the PHP built-in server used by the web installation e2e test.

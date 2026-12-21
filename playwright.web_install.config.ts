@@ -88,16 +88,16 @@ export default defineConfig({
     // files, as Playwright empties it when a run starts.
     outputDir: 'tests/e2e/output-web-install',
 
-    // Same reporters as the main configuration file, but writing into dedicated
-    // folders, so the reports of the other runs are not destroyed.
-    reporter: process.env.CI ? [
-        ['blob', { outputDir: 'blob-report-web-install' }],
-        ['dot'],
-    ] : [
+    // An HTML report written into a dedicated folder, so the reports of the other
+    // runs are not destroyed.
+    // A blob report cannot be used in the CI, as the blob reports merged by the CI
+    // must all have been recorded with the same test directory.
+    reporter: [
         ['html', {
             open: 'never',
             outputFolder: 'tests/e2e/results-web-install',
         }],
+        ...(process.env.CI ? [['dot'] as const] : []),
     ],
 
     projects: [
